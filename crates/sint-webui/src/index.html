@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SINT-OS · GUI v4</title>
+<title>SINT-OS · GUI v4.2</title>
 <style>
 /* ━━━━━━━━━━━ дизайн-система v1.0: токены, тёмная/светлая темы ━━━━━━━━━━━ */
 :root {
@@ -287,6 +287,35 @@ button { cursor: pointer; }
 .spin { width: 12px; height: 12px; border: 2px solid var(--border); border-top-color: var(--accent);
   border-radius: 50%; animation: rot .7s linear infinite; display: inline-block; }
 @keyframes rot { to { transform: rotate(360deg); } }
+
+/* ━━ чат: стоп-кнопка, копия ответа, пульс «занят» в доке ━━ */
+.msg .copy { margin-left: 10px; font-size: 10px; color: var(--fg-faint); background: transparent;
+  border: 1px solid var(--border); border-radius: 5px; padding: 1px 7px; vertical-align: middle; }
+.msg .copy:hover { color: var(--fg); border-color: var(--accent); }
+.btn.stop { background: color-mix(in srgb, var(--err) 16%, var(--surface2)); border-color: var(--err); color: var(--err); font-weight: 700; }
+.btn.stop:hover { background: color-mix(in srgb, var(--err) 30%, var(--surface2)); }
+@keyframes dot-pulse { 50% { opacity: .25; transform: scale(1.4); } }
+.dock-btn .dot.busy { animation: dot-pulse 1s ease-in-out infinite; }
+
+/* ━━ быстрый переключатель окон (Ctrl+K) ━━ */
+#switcher { position: fixed; inset: 0; z-index: 9500; background: var(--overlay);
+  display: flex; align-items: flex-start; justify-content: center; padding-top: 12vh; }
+#switcher[hidden] { display: none; }
+#switcher .sw-box { width: min(560px, 92vw); background: var(--surface); border: 1px solid var(--border-strong);
+  border-radius: 12px; box-shadow: var(--shadow-3); overflow: hidden; }
+#switcher .sw-box input { width: 100%; background: transparent; border: none; outline: none;
+  padding: 13px 16px; font-size: 14px; border-bottom: 1px solid var(--border); }
+#switcher .sw-list { max-height: 46vh; overflow: auto; padding: 6px; }
+#switcher .sw-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; cursor: pointer; }
+#switcher .sw-item.sel, #switcher .sw-item:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+#switcher .sw-item .ico { width: 20px; text-align: center; flex: 0 0 auto; }
+#switcher .sw-item .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#switcher .sw-item .k { color: var(--fg-faint); font-size: 10px; font-family: var(--mono); }
+#switcher .sw-empty { padding: 18px; text-align: center; color: var(--fg-faint); font-size: 12px; }
+
+/* ━━ клавиши-чипы в справке ━━ */
+.kbd { display: inline-block; padding: 1px 7px; border: 1px solid var(--border-strong); border-bottom-width: 2px;
+  border-radius: 6px; background: var(--surface2); font-family: var(--mono); font-size: 11px; color: var(--fg); white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -304,7 +333,10 @@ button { cursor: pointer; }
     <button class="btn icon" id="btn-zoom-out" title="Отдалить (Ctrl+колесо — зум к курсору)">−</button>
     <button class="btn" id="btn-zoom-reset" title="Сбросить масштаб"><span id="zoom-label">100%</span></button>
     <button class="btn icon" id="btn-zoom-in" title="Приблизить">＋</button>
-    <button class="btn icon" id="btn-fit" title="Показать всё">⤢</button>
+    <button class="btn icon" id="btn-fit" title="Показать всё — F2">⤢</button>
+    <div class="sep"></div>
+    <button class="btn icon" id="btn-switcher" title="Переключить окно — Ctrl+K">⌘</button>
+    <button class="btn icon" id="btn-help" title="Справка: горячие клавиши — F1">?</button>
   </div>
 </header>
 <div id="desk"><div id="world"></div></div>
@@ -483,7 +515,7 @@ function createWindow(opts) {
   ['rz-e','rz-w','rz-n','rz-s','rz-se','rz-sw'].forEach(c => win.append(el('div', 'rz ' + c)));
   world.appendChild(win);
 
-  const w = { id, el: win, state, onShown: opts.onShown, onClose: opts.onClose, dock: null };
+  const w = { id, el: win, state, title: opts.dockTitle || opts.title, onShown: opts.onShown, onClose: opts.onClose, dock: null };
   WM.wins.set(id, w);
   applyGeom(w);
 
@@ -566,9 +598,16 @@ function addDockButton(w, opts) {
   dock.appendChild(b);
 }
 
+/* прилипание к сетке холста (шаг 13px — пол-клетки визуальной сетки 26px); Alt — без снапа */
+function snapGrid(v, enabled) {
+  if (!enabled) return v;
+  const g = Math.round(v / 13) * 13;
+  return Math.abs(g - v) <= 6 ? g : v;
+}
+
 /* drag — pointer events + rAF, без тиков */
 function dragHandler(w, handle) {
-  let sx, sy, ox, oy, raf = 0, nx, ny;
+  let sx, sy, ox, oy, raf = 0, nx, ny, lastAlt = false;
   handle.addEventListener('pointerdown', e => {
     if (e.target.classList.contains('t-close') || e.target.classList.contains('t-min') ||
         e.target.classList.contains('t-max') || e.target.closest('.head-actions')) return;
@@ -577,6 +616,7 @@ function dragHandler(w, handle) {
     w.el.classList.add('dragging');
     handle.setPointerCapture(e.pointerId);
     const move = ev => {
+      lastAlt = ev.altKey;
       nx = ox + (ev.clientX - sx) / VIEW.z; ny = oy + (ev.clientY - sy) / VIEW.z;
       if (!raf) raf = requestAnimationFrame(() => {
         raf = 0;
@@ -589,6 +629,9 @@ function dragHandler(w, handle) {
       handle.removeEventListener('pointermove', move);
       handle.removeEventListener('pointerup', up);
       w.el.classList.remove('dragging');
+      w.state.x = snapGrid(w.state.x, !lastAlt);
+      w.state.y = snapGrid(w.state.y, !lastAlt);
+      applyGeom(w);
       WM.saveLayout();
     };
     handle.addEventListener('pointermove', move);
@@ -599,6 +642,7 @@ function dragHandler(w, handle) {
 /* resize: направления e/w/n/s/se/sw */
 function resizeHandler(w, handle) {
   const dir = handle.className.split(' ')[1].slice(2); // e,w,n,s,se,sw
+  let lastAlt = false;
   handle.addEventListener('pointerdown', e => {
     if (w.state.max) return;
     e.stopPropagation();
@@ -608,6 +652,7 @@ function resizeHandler(w, handle) {
     handle.setPointerCapture(e.pointerId);
     const MINW = 340, MINH = 240;
     const move = ev => {
+      lastAlt = ev.altKey;
       const dx = (ev.clientX - sx) / VIEW.z, dy = (ev.clientY - sy) / VIEW.z;
       requestAnimationFrame(() => {
         if (dir.includes('e')) w.state.w = Math.max(MINW, o.w + dx);
@@ -621,6 +666,9 @@ function resizeHandler(w, handle) {
       handle.removeEventListener('pointermove', move);
       handle.removeEventListener('pointerup', up);
       w.el.classList.remove('resizing');
+      w.state.x = snapGrid(w.state.x, !lastAlt);
+      w.state.y = snapGrid(w.state.y, !lastAlt);
+      applyGeom(w);
       WM.saveLayout();
     };
     handle.addEventListener('pointermove', move);
@@ -778,8 +826,9 @@ function openChat(opts) {
         </div>
         <div class="chat-log"><div class="empty">Задача агенту — внизу. Стриминг: ходы, инструменты, навыки.</div></div>
         <div class="chat-input">
-          <textarea rows="2" placeholder="Задача для агента… (Ctrl+Enter — отправить)"></textarea>
-          <button class="btn primary" data-act="send">▶</button>
+          <textarea rows="2" placeholder="Задача для агента… (Enter — отправить · Shift+Enter — перенос строки)"></textarea>
+          <button class="btn icon stop" data-act="stop" title="Прервать стриминг" style="display:none">■</button>
+          <button class="btn primary" data-act="send" title="Отправить — Enter">▶</button>
         </div>
       </div>`,
     footHtml: `<span data-f="session">сессия: —</span><span data-f="turns">ходы: 0</span>
@@ -798,10 +847,16 @@ function openChat(opts) {
         if (chip) { chip.textContent = b || 'агент'; chip.style.setProperty('--bot-color', b ? App.botColor(b) : 'var(--accent)'); }
       });
       const ta = $('textarea', w.el);
+      const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; };
+      ta.addEventListener('input', grow);
       ta.addEventListener('keydown', e => {
+        if (e.isComposing || e.keyCode === 229) return;
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); sendChat(w); }
+        else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(w); }
       });
       $('[data-act=send]', w.el).addEventListener('click', () => sendChat(w));
+      $('[data-act=stop]', w.el).addEventListener('click', () => { if (w.ac) w.ac.abort(); });
+      w.onClose = () => { if (w.ac) w.ac.abort(); };
       $('[data-act=new-session]', w.el).addEventListener('click', () => {
         w.el.dataset.session = '';
         $('.sub', w.el).textContent = 'новая сессия';
@@ -816,15 +871,17 @@ function openChat(opts) {
   return w;
 }
 
-/* стриминг NDJSON: узлы лога переиспользуются, cap 500 (память O(1)) */
+/* стриминг NDJSON: узлы лога переиспользуются, cap 500 (память O(1));
+   автоскролл умный: тянем к низу, только если пользователь и так у низа */
 const LOG_CAP = 500;
 function chatAppendLog(w, node) {
   const log = $('.chat-log', w.el);
+  const stick = log.scrollHeight - Math.ceil(log.scrollTop) - log.clientHeight < 70;
   const empty = $('.empty', log);
   if (empty) empty.remove();
   log.appendChild(node);
   while (log.children.length > LOG_CAP) log.firstChild.remove();
-  log.scrollTop = log.scrollHeight;
+  if (stick) log.scrollTop = log.scrollHeight;
 }
 function chatEvline(w, tag, cls, text) {
   const n = el('div', 'evline');
@@ -847,9 +904,16 @@ async function sendChat(w) {
   const task = ta.value.trim();
   if (!task || w.el.dataset.busy === '1') return;
   ta.value = '';
+  ta.style.height = '';
   w.el.dataset.busy = '1';
-  $('[data-act=send]', w.el).disabled = true;
+  const send = $('[data-act=send]', w.el), stop = $('[data-act=stop]', w.el);
+  send.disabled = true;
+  stop.style.display = '';
+  const busyDot = w.dock && w.dock.querySelector('.dot');
+  if (busyDot) busyDot.classList.add('busy');
   chatMsg(w, 'user', task);
+  const ac = new AbortController();
+  w.ac = ac;
   const bot = $('.chat-bot', w.el).value;
   const aMsg = chatMsg(w, 'assistant streaming', '');
   let aText = '';
@@ -858,6 +922,7 @@ async function sendChat(w) {
     const r = await fetch('/api/v1/chat', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ task, bot: bot || undefined, session: w.el.dataset.session || undefined }),
+      signal: ac.signal,
     });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const reader = r.body.getReader();
@@ -877,11 +942,14 @@ async function sendChat(w) {
           case 'turn':
             chatEvline(w, 'ход ' + ev.n, 'turn', '—');
             break;
-          case 'delta':
+          case 'delta': {
+            const log = $('.chat-log', w.el);
+            const stick = log.scrollHeight - Math.ceil(log.scrollTop) - log.clientHeight < 70;
             aText += ev.text || '';
             aMsg.textContent = aText;
-            $('.chat-log', w.el).scrollTop = 1e9;
+            if (stick) log.scrollTop = log.scrollHeight;
             break;
+          }
           case 'tool_call':
             chatEvline(w, 'tool', 'tool', ev.name + ' ' + JSON.stringify(ev.arguments || {}).slice(0, 220));
             break;
@@ -924,11 +992,35 @@ async function sendChat(w) {
     }
   } catch (e) {
     aMsg.classList.remove('streaming');
-    chatEvline(w, 'ошибка', 'err', e.message);
+    chatEvline(w, e.name === 'AbortError' ? 'стоп' : 'ошибка', e.name === 'AbortError' ? 'turn' : 'err',
+      e.name === 'AbortError' ? 'стриминг прерван кнопкой ■' : e.message);
   } finally {
     aMsg.classList.remove('streaming');
+    if (aText && aText.trim()) {
+      const cp = el('button', 'copy', '⧉');
+      cp.type = 'button';
+      cp.title = 'Скопировать ответ';
+      cp.addEventListener('click', () => {
+        const done = () => toast('Ответ скопирован', 'ok');
+        if (navigator.clipboard && window.isSecureContext) {
+          navigator.clipboard.writeText(aText).then(done).catch(() => toast('Не удалось скопировать', 'err'));
+        } else {
+          const r = document.createRange();
+          r.selectNodeContents(aMsg);
+          const s = getSelection();
+          s.removeAllRanges(); s.addRange(r);
+          document.execCommand('copy');
+          s.removeAllRanges();
+          done();
+        }
+      });
+      aMsg.appendChild(cp);
+    }
     w.el.dataset.busy = '0';
-    $('[data-act=send]', w.el).disabled = false;
+    send.disabled = false;
+    stop.style.display = 'none';
+    if (busyDot) busyDot.classList.remove('busy');
+    w.ac = null;
     ta.focus();
   }
 }
@@ -1073,11 +1165,17 @@ function openSessionsWindow() {
         <div class="toolbar">
           <button class="btn" data-act="refresh">⟳ Обновить</button>
           <button class="btn primary" data-act="new">＋ Новый чат</button>
-          <span class="grow"></span><span class="hint" data-region="hint"></span>
+          <input type="search" data-f="filter" placeholder="Фильтр: id / провайдер" style="flex:1;min-width:120px">
+          <span class="hint" data-region="hint"></span>
         </div>
         <div class="pane-scroll" data-region="list"></div>
       </div>`,
-    onShown(w) { renderSessions(w); $('[data-act=refresh]', w.el).addEventListener('click', () => renderSessions(w)); $('[data-act=new]', w.el).addEventListener('click', () => openChat({})); },
+    onShown(w) {
+      renderSessions(w);
+      $('[data-act=refresh]', w.el).addEventListener('click', () => renderSessions(w));
+      $('[data-act=new]', w.el).addEventListener('click', () => openChat({}));
+      $('[data-f=filter]', w.el).addEventListener('input', () => paintSessions(w));
+    },
   });
 }
 
@@ -1086,8 +1184,24 @@ async function renderSessions(w) {
   list.innerHTML = '<div class="empty"><span class="spin"></span></div>';
   try {
     const { sessions } = await API.get('/api/v1/sessions');
+    w._rows = sessions;
+    paintSessions(w);
+  } catch (e) {
     list.innerHTML = '';
-    if (!sessions.length) { list.appendChild(el('div', 'empty', 'Сессий пока нет — запустите чат.')); return; }
+    list.appendChild(el('div', 'empty', 'Ошибка: ' + e.message));
+  }
+}
+
+function paintSessions(w) {
+  const list = $('[data-region=list]', w.el);
+  const q = ($('[data-f=filter]', w.el) || {}).value || '';
+  const needle = q.trim().toLowerCase();
+  const all = w._rows || [];
+  const sessions = !needle ? all : all.filter(s =>
+    String(s.id).toLowerCase().includes(needle) ||
+    String(s.provider || '').toLowerCase().includes(needle));
+  list.innerHTML = '';
+  if (!sessions.length) { list.appendChild(el('div', 'empty', all.length ? 'Ничего не найдено по фильтру.' : 'Сессий пока нет — запустите чат.')); return; }
     const tbl = el('table', 'tbl');
     tbl.innerHTML = `<thead><tr><th>Сессия</th><th>Ходы</th><th>Сообщ.</th><th class="num">Токены</th><th>Провайдер</th><th>Статус</th><th style="width:190px"></th></tr></thead>`;
     const tb = el('tbody');
@@ -1119,11 +1233,9 @@ async function renderSessions(w) {
     });
     tbl.appendChild(tb);
     list.appendChild(tbl);
-    $('[data-region=hint]', w.el).textContent = sessions.length + ' сесс.';
-  } catch (e) {
-    list.innerHTML = '';
-    list.appendChild(el('div', 'empty', 'Ошибка: ' + e.message));
-  }
+    $('[data-region=hint]', w.el).textContent = all.length === sessions.length
+      ? sessions.length + ' сесс.'
+      : sessions.length + ' из ' + all.length + ' сесс.';
 }
 
 /* просмотр событий сессии (read-only, в отдельном окне) */
@@ -1161,13 +1273,18 @@ function openRunsWindow() {
       <div class="pane">
         <div class="toolbar">
           <button class="btn" data-act="refresh">⟳</button>
+          <input type="search" data-f="filter" placeholder="Фильтр: run / контракт / стадия" style="flex:1;min-width:120px">
           <span class="hint">клик по прогону — цепочка сообщений</span>
-          <span class="grow"></span><span class="hint" data-region="hint"></span>
+          <span class="hint" data-region="hint"></span>
         </div>
         <div class="pane-scroll" data-region="list"></div>
         <div data-region="detail" style="display:none;border-top:1px solid var(--border);flex:1;min-height:0;overflow:auto;padding:10px 12px"></div>
       </div>`,
-    onShown(w) { renderRuns(w); $('[data-act=refresh]', w.el).addEventListener('click', () => renderRuns(w)); },
+    onShown(w) {
+      renderRuns(w);
+      $('[data-act=refresh]', w.el).addEventListener('click', () => renderRuns(w));
+      $('[data-f=filter]', w.el).addEventListener('input', () => paintRuns(w));
+    },
   });
   return w;
 }
@@ -1177,8 +1294,21 @@ async function renderRuns(w) {
   list.innerHTML = '<div class="empty"><span class="spin"></span></div>';
   try {
     const { runs } = await API.get('/api/runs');
-    list.innerHTML = '';
-    if (!runs.length) { list.appendChild(el('div', 'empty', 'Ваулт пуст — `sint demo` создаст прогон.')); return; }
+    w._rows = runs;
+    paintRuns(w);
+  } catch (e) { list.innerHTML = ''; list.appendChild(el('div', 'empty', e.message)); }
+}
+
+function paintRuns(w) {
+  const list = $('[data-region=list]', w.el);
+  const needle = (($('[data-f=filter]', w.el) || {}).value || '').trim().toLowerCase();
+  const all = w._rows || [];
+  const runs = !needle ? all : all.filter(r =>
+    String(r.run_id).toLowerCase().includes(needle) ||
+    String(r.contract_id || '').toLowerCase().includes(needle) ||
+    String(r.state || '').toLowerCase().includes(needle));
+  list.innerHTML = '';
+  if (!runs.length) { list.appendChild(el('div', 'empty', all.length ? 'Ничего не найдено по фильтру.' : 'Ваулт пуст — `sint demo` создаст прогон.')); return; }
     const tbl = el('table', 'tbl');
     tbl.innerHTML = `<thead><tr><th>Run</th><th>Контракт</th><th>Стадия</th><th class="num">Сообщ.</th><th class="num">Оракул</th><th class="num">Токены</th></tr></thead>`;
     const tb = el('tbody');
@@ -1192,8 +1322,9 @@ async function renderRuns(w) {
     });
     tbl.appendChild(tb);
     list.appendChild(tbl);
-    $('[data-region=hint]', w.el).textContent = runs.length + ' прогонов';
-  } catch (e) { list.innerHTML = ''; list.appendChild(el('div', 'empty', e.message)); }
+    $('[data-region=hint]', w.el).textContent = all.length === runs.length
+      ? runs.length + ' прогонов'
+      : runs.length + ' из ' + all.length + ' прогонов';
 }
 
 async function openRunDetail(w, runId) {
@@ -1240,10 +1371,15 @@ function openSkillsWindow() {
           <button class="btn" data-act="probe">Проверить</button>
           <span class="badge" data-f="probe-res" style="display:none"></span>
         </div>
+        <div class="toolbar">
+          <input type="search" data-f="filter" placeholder="Фильтр: название / триггеры / описание" style="flex:1;min-width:160px">
+          <span class="hint" data-region="hint"></span>
+        </div>
         <div class="pane-scroll" data-region="list"></div>
       </div>`,
     onShown(w) {
       renderSkills(w);
+      $('[data-f=filter]', w.el).addEventListener('input', () => paintSkills(w));
       $('[data-act=probe]', w.el).addEventListener('click', async () => {
         const q = $('[data-f=probe]', w.el).value.trim();
         const res = $('[data-f=probe-res]', w.el);
@@ -1267,12 +1403,24 @@ async function renderSkills(w) {
   try {
     const data = await API.get('/api/v1/skills');
     App.skills = data.skills || [];
-    list.innerHTML = '';
-    if (!App.skills.length) { list.appendChild(el('div', 'empty', 'Навыков нет — они создаются из успешных задач.')); return; }
+    paintSkills(w);
+  } catch (e) { list.innerHTML = ''; list.appendChild(el('div', 'empty', e.message)); }
+}
+
+function paintSkills(w) {
+  const list = $('[data-region=list]', w.el);
+  const needle = (($('[data-f=filter]', w.el) || {}).value || '').trim().toLowerCase();
+  const all = App.skills || [];
+  const skills = !needle ? all : all.filter(s =>
+    String(s.name).toLowerCase().includes(needle) ||
+    String(s.description || '').toLowerCase().includes(needle) ||
+    (s.triggers || []).some(t => String(t).toLowerCase().includes(needle)));
+  list.innerHTML = '';
+  if (!skills.length) { list.appendChild(el('div', 'empty', all.length ? 'Ничего не найдено по фильтру.' : 'Навыков нет — они создаются из успешных задач.')); return; }
     const tbl = el('table', 'tbl');
     tbl.innerHTML = `<thead><tr><th>Навык</th><th>Триггеры</th><th class="num">v</th><th class="num">✓/✗</th><th>Инструменты</th><th>Вкл</th></tr></thead>`;
     const tb = el('tbody');
-    App.skills.forEach(s => {
+    skills.forEach(s => {
       const tr = el('tr');
       tr.innerHTML = `<td><b>${esc(s.name)}</b><div class="dim" style="font-size:11px">${esc(s.description || '')}</div></td>
         <td class="mono dim">${esc((s.triggers || []).join(' · '))}</td>
@@ -1291,7 +1439,9 @@ async function renderSkills(w) {
     });
     tbl.appendChild(tb);
     list.appendChild(tbl);
-  } catch (e) { list.innerHTML = ''; list.appendChild(el('div', 'empty', e.message)); }
+    $('[data-region=hint]', w.el).textContent = all.length === skills.length
+      ? skills.length + ' навыков'
+      : skills.length + ' из ' + all.length + ' навыков';
 }
 
 /* ═══════════════ SXP ═══════════════ */
@@ -1305,11 +1455,15 @@ function openSxpWindow() {
           <input type="text" data-f="cmd" placeholder="Команда запуска SXP-сервера" style="flex:1;min-width:160px">
           <button class="btn primary" data-act="add">Подключить</button>
         </div>
+        <div class="toolbar">
+          <input type="search" data-f="filter" placeholder="Фильтр: имя / инструменты" style="flex:1;min-width:140px">
+        </div>
         <div class="pane-scroll" data-region="list"></div>
       </div>`,
     onShown(w) {
       renderSxp(w);
       $('[data-act=refresh]', w.el).addEventListener('click', () => renderSxp(w));
+      $('[data-f=filter]', w.el).addEventListener('input', () => paintSxp(w));
       $('[data-act=add]', w.el).addEventListener('click', async () => {
         const cmd = $('[data-f=cmd]', w.el).value.trim();
         if (!cmd) return;
@@ -1332,7 +1486,21 @@ async function renderSxp(w) {
     const data = await API.get('/api/v1/sxp');
     list.innerHTML = '';
     const all = [...(data.enabled || []), ...(data.servers || []).filter(s => !(data.enabled || []).some(e => e.name === s.name))];
-    if (!all.length) { list.appendChild(el('div', 'empty', 'Серверы не подключены.')); return; }
+    w._rows = all;
+    w._enabled = data.enabled || [];
+    paintSxp(w);
+  } catch (e) { list.innerHTML = ''; list.appendChild(el('div', 'empty', e.message)); }
+}
+
+function paintSxp(w) {
+  const list = $('[data-region=list]', w.el);
+  const enabled = w._enabled || [];
+  const needle = (($('[data-f=filter]', w.el) || {}).value || '').trim().toLowerCase();
+  const all = (w._rows || []).filter(s => !needle ||
+    String(s.name).toLowerCase().includes(needle) ||
+    (s.tools || []).some(t => String(t.name).toLowerCase().includes(needle)));
+  list.innerHTML = '';
+  if (!all.length) { list.appendChild(el('div', 'empty', (w._rows || []).length ? 'Ничего не найдено по фильтру.' : 'Серверы не подключены.')); return; }
     const tbl = el('table', 'tbl');
     tbl.innerHTML = `<thead><tr><th>Сервер</th><th>Инструменты</th><th class="num">Схемы</th><th>Статус</th><th></th></tr></thead>`;
     const tb = el('tbody');
@@ -1341,7 +1509,7 @@ async function renderSxp(w) {
       const tr = el('tr');
       tr.innerHTML = `<td><b>${esc(s.name)}</b></td><td class="mono dim">${esc(tools)}</td>
         <td class="num">${s.cached_schemas ?? 0}</td>
-        <td>${(data.enabled || []).some(e => e.name === s.name) ? '<span class="badge ok">вкл</span>' : '<span class="badge">откл</span>'}</td>
+        <td>${enabled.some(e => e.name === s.name) ? '<span class="badge ok">вкл</span>' : '<span class="badge">откл</span>'}</td>
         <td style="text-align:right"><button class="btn danger icon" data-act="off" title="Отключить">✕</button></td>`;
       $('[data-act=off]', tr).addEventListener('click', async () => {
         try { await API.post('/api/v1/sxp', { name: s.name, enable: false }); renderSxp(w); }
@@ -1351,7 +1519,6 @@ async function renderSxp(w) {
     });
     tbl.appendChild(tb);
     list.appendChild(tbl);
-  } catch (e) { list.innerHTML = ''; list.appendChild(el('div', 'empty', e.message)); }
 }
 
 /* ═══════════════ Расход ═══════════════ */
@@ -1396,6 +1563,132 @@ async function renderUsage(w) {
   } catch (e) { list.innerHTML = ''; list.appendChild(el('div', 'empty', e.message)); }
 }
 
+/* ═══════════════ Горячие клавиши + быстрый переключатель окон (GUI v4.2) ═══════════════
+   Alt-комбинации вместо Ctrl: браузер не перехватывает их для страниц
+   (Ctrl+T/N/W зарезервированы, Ctrl+1..9 переключают вкладки браузера). */
+const HOTKEYS = [
+  ['Ctrl+K', 'переключатель окон (быстрый фокус)'],
+  ['Alt+C / Alt+B', 'новый чат / окно ботов'],
+  ['Alt+S / Alt+R', 'сессии / прогоны (.eml)'],
+  ['Alt+N / Alt+X / Alt+U', 'навыки / SXP-серверы / расход'],
+  ['Alt+1…9', 'фокус окна по номеру в доке'],
+  ['Ctrl+= · Ctrl+− · Ctrl+0', 'зум холста + / − / сброс'],
+  ['F2', 'показать все окна (fit)'],
+  ['F1 · Ctrl+/', 'эта справка'],
+  ['Esc', 'свернуть сфокусированное окно'],
+  ['Enter · Shift+Enter', 'в чате: отправить · перенос строки'],
+  ['■ в чате', 'прервать стриминг'],
+  ['Ctrl+колесо · drag фона', 'зум к курсору · панорама'],
+  ['drag · resize', 'прилипание к сетке · Alt — без снапа'],
+  ['двойной клик заголовка', 'развернуть окно'],
+];
+
+function openHelpWindow() {
+  return createWindow({
+    id: 'help', title: 'Справка', sub: 'горячие клавиши и жесты', w: 600, h: 520,
+    html: `<div class="pane"><div class="pane-scroll">
+      <table class="tbl"><thead><tr><th style="width:46%">Клавиши / жест</th><th>Действие</th></tr></thead><tbody>
+      ${HOTKEYS.map(h => `<tr><td><span class="kbd">${esc(h[0])}</span></td><td>${esc(h[1])}</td></tr>`).join('')}
+      </tbody></table>
+      <div class="hint" style="margin-top:10px">Раскладка окон, размеры и положение холста сохраняются автоматически (localStorage).</div>
+    </div></div>`,
+  });
+}
+
+/* ━━ быстрый переключатель: оверлей с фильтром, ↑/↓ + Enter, клик ━━ */
+let swSel = 0;
+function openSwitcher() {
+  let box = $('#switcher');
+  if (!box) {
+    box = el('div');
+    box.id = 'switcher';
+    box.hidden = true;
+    box.innerHTML = `<div class="sw-box"><input type="text" placeholder="Окно: имя или часть имени…" spellcheck="false">
+      <div class="sw-list"></div></div>`;
+    document.body.appendChild(box);
+    box.addEventListener('pointerdown', e => { if (e.target === box) closeSwitcher(); });
+    const inp = box.querySelector('input');
+    inp.addEventListener('input', () => { swSel = 0; paintSwitcher(); });
+    inp.addEventListener('keydown', e => {
+      const items = $$('.sw-item', box);
+      if (e.key === 'ArrowDown') { e.preventDefault(); swSel = Math.min(items.length - 1, swSel + 1); markSwitcher(items); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); swSel = Math.max(0, swSel - 1); markSwitcher(items); }
+      else if (e.key === 'Enter') { e.preventDefault(); const it = items[swSel]; if (it) activateSwitcher(it.dataset.id); }
+    });
+  }
+  swSel = 0;
+  box.hidden = false;
+  const inp = box.querySelector('input');
+  inp.value = '';
+  paintSwitcher();
+  inp.focus();
+}
+function closeSwitcher() { const b = $('#switcher'); if (b) b.hidden = true; }
+function activateSwitcher(id) {
+  const w = WM.wins.get(id);
+  if (w) { if (w.state.min) { w.state.min = false; applyGeom(w); } focusWin(w); }
+  closeSwitcher();
+}
+function markSwitcher(items) {
+  items.forEach((n, i) => n.classList.toggle('sel', i === swSel));
+  if (items[swSel]) items[swSel].scrollIntoView({ block: 'nearest' });
+}
+function paintSwitcher() {
+  const box = $('#switcher');
+  if (!box) return;
+  const q = box.querySelector('input').value.trim().toLowerCase();
+  const list = box.querySelector('.sw-list');
+  const wins = [...WM.wins.values()].filter(w => !q || (w.title || '').toLowerCase().includes(q));
+  swSel = Math.min(swSel, Math.max(0, wins.length - 1));
+  list.innerHTML = '';
+  if (!wins.length) { list.innerHTML = '<div class="sw-empty">Нет окон с таким именем</div>'; return; }
+  wins.forEach((w, i) => {
+    const it = el('div', 'sw-item' + (i === swSel ? ' sel' : ''));
+    it.dataset.id = w.id;
+    it.innerHTML = `<span class="ico">${w.id.startsWith('chat') ? '💬' : '▯'}</span>
+      <span class="t">${esc(w.title || w.id)}</span>
+      <span class="k">${w.state.min ? 'свёрнуто' : ''}</span>`;
+    it.addEventListener('click', () => activateSwitcher(w.id));
+    list.appendChild(it);
+  });
+}
+
+function initHotkeys() {
+  document.addEventListener('keydown', e => {
+    const t = e.target;
+    const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+    const mod = e.ctrlKey || e.metaKey;
+    /* справка и переключатель окон — работают даже из полей ввода */
+    if (e.key === 'F1' || (mod && e.key === '/')) { e.preventDefault(); openHelpWindow(); return; }
+    if (mod && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); openSwitcher(); return; }
+    if (e.key === 'Escape') {
+      const box = $('#switcher');
+      if (box && !box.hidden) { closeSwitcher(); return; }
+      const cur = [...WM.wins.values()].find(w => w.el.classList.contains('focused'));
+      if (cur && !typing) toggleMin(cur);
+      return;
+    }
+    if (typing) return;
+    if (mod && !e.altKey && e.key === '=') { e.preventDefault(); zoomAt(desk.clientWidth / 2, desk.clientHeight / 2, 1.25); return; }
+    if (mod && !e.altKey && e.key === '-') { e.preventDefault(); zoomAt(desk.clientWidth / 2, desk.clientHeight / 2, 1 / 1.25); return; }
+    if (mod && !e.altKey && e.key === '0') { e.preventDefault(); VIEW.z = 1; applyView(); return; }
+    if (e.key === 'F2') { e.preventDefault(); fitAll(); return; }
+    const alt = e.altKey && !mod;
+    if (alt && e.code === 'KeyC') { e.preventDefault(); openChat({}); return; }
+    if (alt && e.code === 'KeyB') { e.preventDefault(); openBotsWindow(); return; }
+    if (alt && e.code === 'KeyS') { e.preventDefault(); openSessionsWindow(); return; }
+    if (alt && e.code === 'KeyR') { e.preventDefault(); openRunsWindow(); return; }
+    if (alt && e.code === 'KeyN') { e.preventDefault(); openSkillsWindow(); return; }
+    if (alt && e.code === 'KeyX') { e.preventDefault(); openSxpWindow(); return; }
+    if (alt && e.code === 'KeyU') { e.preventDefault(); openUsageWindow(); return; }
+    if (alt && /^[1-9]$/.test(e.key)) {
+      e.preventDefault();
+      const w = [...WM.wins.values()][Number(e.key) - 1];
+      if (w) activateSwitcher(w.id);
+    }
+  });
+}
+
 /* ═══════════════ Инициализация ═══════════════ */
 async function loadBots() {
   try { App.bots = (await API.get('/api/v1/bots')).bots || []; }
@@ -1432,6 +1725,9 @@ async function init() {
   $('#btn-zoom-out').addEventListener('click', () => zoomAt(desk.clientWidth / 2, desk.clientHeight / 2, 1 / 1.25));
   $('#btn-zoom-reset').addEventListener('click', () => { VIEW.z = 1; applyView(); });
   $('#btn-fit').addEventListener('click', fitAll);
+  $('#btn-help').addEventListener('click', openHelpWindow);
+  $('#btn-switcher').addEventListener('click', openSwitcher);
+  initHotkeys();
 
   /* холст: восстановить сохранённый вид и включить ввод */
   try {
