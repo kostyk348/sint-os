@@ -7,7 +7,8 @@
 //! sint status --vault vault
 //! sint verify --vault vault --run r-xxxx
 //! sint dump   --vault vault --run r-xxxx --n 3
-//! sint serve  --vault vault --addr 127.0.0.1:8787
+//! sint serve  --vault vault --addr 127.0.0.1:8787   # desktop-режим:
+//!                                                   # GUI сам откроется в браузере
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -105,6 +106,9 @@ enum Cmd {
         keys: Option<PathBuf>,
         #[arg(long, default_value = "127.0.0.1:8787")]
         addr: String,
+        /// Не открывать GUI в браузере автоматически (desktop-режим по умолчанию вкл).
+        #[arg(long)]
+        no_open: bool,
     },
     /// Интерактивная сессия агента с инструментами (REPL, стриминг, resume).
     Chat {
@@ -234,7 +238,7 @@ fn main() {
         Cmd::Status { vault } => cmd_status(&vault),
         Cmd::Verify { vault, run } => cmd_verify(&vault, &run),
         Cmd::Dump { vault, run, n } => cmd_dump(&vault, &run, n),
-        Cmd::Serve { vault, sessions, workspace, provider, mock, keys, addr } => cmd_serve(&vault, sessions, workspace, provider, mock, keys, &addr),
+        Cmd::Serve { vault, sessions, workspace, provider, mock, keys, addr, no_open } => cmd_serve(&vault, sessions, workspace, provider, mock, keys, &addr, no_open),
         Cmd::Architect { goal } => {
             println!("{}", sint_actors::architect_template(&goal));
             0
@@ -499,6 +503,7 @@ fn cmd_serve(
     mock: bool,
     keys: Option<PathBuf>,
     addr: &str,
+    no_open: bool,
 ) -> i32 {
     if let Err(e) = std::fs::create_dir_all(vault) {
         eprintln!("не удалось создать ваулт: {e}");
@@ -530,12 +535,83 @@ fn cmd_serve(
         if ctx.workspace.is_some() { "чат/навыки/SXP" } else { "только инспектор" },
         if ctx.keys_file.is_some() { ", авторизация Bearer" } else { ", без авторизации" }
     );
+    if no_open {
+        println!("desktop-режим выключен (--no-open): откройте http://{addr} вручную");
+    } else {
+        let url = browse_url(addr);
+        println!("desktop-режим: GUI откроется в браузере — {url}");
+        // Ждём, пока сервер реально начнёт принимать соединения, и только
+        // тогда зовём системный «открыть в браузере». Ошибки тихие: xdg-open
+        // может отсутствовать в headless-окружении — это не фатально.
+        let probe_addr = addr.to_string();
+        let open_url = url.clone();
+        std::thread::spawn(move || {
+            if wait_listening(&probe_addr, std::time::Duration::from_secs(5)) {
+                if let Err(e) = open_in_browser(&open_url) {
+                    eprintln!("браузер открыть не удалось ({e}) — откройте {open_url} вручную");
+                }
+            } else {
+                eprintln!("сервер не поднялся за 5с — браузер не открываем");
+            }
+        });
+    }
     match sint_webui::serve(ctx, addr) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("сервер: {e}");
             2
         }
+    }
+}
+
+// ━━━━━━━━━━━━━━━━ desktop-режим: сервер + браузер ━━━━━━━━━━━━━━━━
+
+/// URL для браузера: 0.0.0.0/[::] заменяем на 127.0.0.1, иначе часть
+/// платформ не умеет открывать «все интерфейсы» как адрес.
+fn browse_url(addr: &str) -> String {
+    let host_port = addr.trim();
+    let url = if let Some(rest) = host_port.strip_prefix("[::]:") {
+        format!("127.0.0.1:{rest}")
+    } else if let Some(rest) = host_port.strip_prefix("0.0.0.0:") {
+        format!("127.0.0.1:{rest}")
+    } else {
+        host_port.to_string()
+    };
+    format!("http://{url}/")
+}
+
+/// Блокирующе ждём, пока {addr} начнёт принимать TCP-соединения.
+fn wait_listening(addr: &str, timeout: std::time::Duration) -> bool {
+    let started = std::time::Instant::now();
+    while started.elapsed() < timeout {
+        if std::net::TcpStream::connect(addr).is_ok() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    false
+}
+
+/// Системный «открыть URL» без внешних крейтов: start (Windows),
+/// open (macOS), xdg-open (Linux/BSD). Возвращаем ошибку, если
+/// команда отсутствует или не запустилась — вызывающий печатает подсказку.
+fn open_in_browser(url: &str) -> Result<(), String> {
+    let mut cmd = if cfg!(target_os = "windows") {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/c", "start", "", url]);
+        c
+    } else if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("open");
+        c.arg(url);
+        c
+    } else {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    match cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+        Ok(_) => Ok(()),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -1538,5 +1614,22 @@ fn cmd_bots(op: BotsOp) -> i32 {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::browse_url;
+
+    #[test]
+    fn browse_url_passthrough_localhost() {
+        assert_eq!(browse_url("127.0.0.1:8787"), "http://127.0.0.1:8787/");
+        assert_eq!(browse_url("192.168.1.5:8902"), "http://192.168.1.5:8902/");
+    }
+
+    #[test]
+    fn browse_url_replaces_wildcard_hosts() {
+        assert_eq!(browse_url("0.0.0.0:8787"), "http://127.0.0.1:8787/");
+        assert_eq!(browse_url("[::]:8787"), "http://127.0.0.1:8787/");
     }
 }
