@@ -1,0 +1,47 @@
+# Desktop-сборки (Tauri): .msi/.exe (Windows), .dmg/.app (macOS),
+# .deb/.AppImage (Linux) — публикуются в GitHub Release тега v*.
+# workflow_dispatch — ручной прогон для проверки до мерджа (без публикации).
+name: Desktop (Tauri)
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+jobs:
+  bundles:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            args: --bundles msi,nsis
+          - os: macos-latest
+            args: --bundles dmg,app
+          - os: ubuntu-latest
+            args: --bundles deb,appimage
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Linux — зависимости webkit для tauri
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2
+      - name: Сборка и публикация бандлов
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: .
+          # на теге — собрать и приложить к Release; на ветке — только сборка
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+          releaseName: ${{ startsWith(github.ref, 'refs/tags/') && format('SINT-OS {0}', github.ref_name) || '' }}
+          releaseBody: 'Desktop-приложения (Tauri) и CLI-сборки SINT-OS. Подробности — CHANGELOG.md.'
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}

@@ -1,0 +1,23 @@
+[package]
+name = "sint-desktop"
+description = "SINT-OS Desktop: Tauri-обёртка — нативное окно поверх локального сервера sint-webui"
+version = "1.2.0"
+edition = "2021"
+license = "MIT"
+authors = ["kostyk348"]
+default-run = "sint-desktop"
+
+# Собственный lockfile и сборка: каталог исключён из корневого workspace
+# (Cargo.toml → exclude), чтобы CI CLI-крейтов не требовал webkit2gtk.
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+sint-webui = { path = "../crates/sint-webui" }
+
+[features]
+# По умолчанию — prod-сборка (custom-protocol включается сам через tauri build)
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
