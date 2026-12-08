@@ -3,6 +3,55 @@
 Все заметные изменения SINT-OS документируются в этом файле.
 Формат — Keep a Changelog, версии — semver.
 
+## [1.4.0] — 2026-12-08
+
+### Добавлено — «Подключения»: подписки Claude / ChatGPT / Gemini / OpenCode
+Теперь можно использовать **платные подписки** как бэкенды моделей, а не только
+ручные API-ключи. Новое окно GUI «🔗 Подключения» (Alt+L) и API `/api/v1/connections`.
+
+- **Claude Pro/Max** — импорт OAuth-учётки Claude Code из
+  `~/.claude/.credentials.json` (`claudeAiOauth.accessToken`, подписка max/pro)
+  или вставка токена `sk-ant-oat01-…`. Провайдер `claude://claude-sonnet-4-5`:
+  `Authorization: Bearer` + обязательный для OAuth beta-флаг `oauth-2025-04-20`
+  (новый `AuthMode::OAuthBearer` в anthropic-клиенте). macOS: файл токенов
+  Claude Code переносит в Keychain — для мак доступна вставка токена
+  (`claude setup-token`).
+- **ChatGPT Plus/Pro** — импорт учётки Codex CLI из `~/.codex/auth.json`
+  (`tokens.access_token/account_id/refresh_token`) или вставка пары
+  `access|refresh`. Новый провайдер `codex://gpt-5-codex` — Responses API
+  против `https://chatgpt.com/backend-api/codex` (заголовок
+  `ChatGPT-Account-Id`), поддержка стриминга и tool-вызовов; **авто-обновление
+  access-токена** по refresh_token (endpoint `auth.openai.com/oauth/token`,
+  публичный client_id Codex CLI) с перезаписью в keys.env — сессия не умирает
+  с истёкшим токеном.
+- **Gemini (AI Studio)** — ключ `GEMINI_API_KEY` (из окружения/вставки);
+  провайдер `gemini://gemini-2.5-pro` через официальный
+  OpenAI-совместимый эндпоинт generativelanguage.googleapis.com. Google-аккаунт
+  (OAuth gemini-cli) честно помечен как неподдерживаемый — нужен ключ AI Studio.
+- **OpenCode** — перенос ключей anthropic/openai/google из
+  `~/.local/share/opencode/auth.json` (по одному клику на сервис).
+- Авто-выбор провайдера учитывает подписки: пустая спека при подключённой
+  учётке поднимает Claude/ChatGPT/Gemini после облачных ключей. Спеку можно
+  указать и явно — у бота, в чате или в «⚙ Настройках».
+- Секреты — в `.sint/keys.env` (600); в `connections.json` только метаданные
+  (сервис, подписка, срок, какие ключи записал импорт). «Отключить» удаляет
+  запись и вычищает её ключи; повторный импорт заменяет учётку, а не плодит
+  дубликаты.
+
+### Технически
+- sint-llm: `AuthMode` для Anthropic, модуль `codex.rs` (Responses API:
+  instructions/input-items/tools, SSE-аккумулятор `CodexStreamAcc`), схемы
+  `claude://`, `codex://`, `gemini://` в фабрике провайдеров, `KeyStore::remove`.
+- sint-webui: модуль `connections.rs` (импорт, ручное подключение, refresh,
+  disconnect, скан источников), маршруты `GET/POST/DELETE /api/v1/connections`
+  и `POST /api/v1/connections/import|refresh`.
+- GUI v4.4: окно «Подключения» с карточками сервисов, источниками импорта,
+  вставкой токена, обновлением и отключением; Alt+L; кнопка в топбаре.
+- Тесты: +8 (тело Responses API, SSE-аккумулятор, разбор ошибок, склейка
+  дельт; жизненный цикл подключений Claude→ChatGPT→OpenCode→disconnect;
+  раунд-трип хранилища). Обмен токенов с реальными сервисами не тестировался —
+  формат запросов по публичным источникам, рефреш проверен на моках.
+
 ## [1.3.0] — 2026-12-08
 
 ### Исправлено — «бот не добавляется» и половинчатые флоу

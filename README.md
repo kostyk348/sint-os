@@ -102,6 +102,18 @@ sint pkg list
 sint serve --vault demo-vault --workspace ./ws --provider mock://demo
 #  → http://127.0.0.1:8787: чаты в окнах на холсте, боты-профили, сессии
 
+# Подключения подписок (GUI «🔗 Подключения», Alt+L)
+#   Claude Pro/Max:   импорт из ~/.claude/.credentials.json → claude://claude-sonnet-4-5
+#   ChatGPT Plus/Pro: импорт из ~/.codex/auth.json          → codex://gpt-5-codex
+#                     (Responses API против chatgpt.com/backend-api/codex,
+#                      авто-обновление access-токена по refresh_token)
+#   Gemini:           ключ AI Studio                        → gemini://gemini-2.5-pro
+#   OpenCode:         перенос ключей из ~/.local/share/opencode/auth.json
+#   спеку можно указать у бота/в чате/в «Настройках» — или не указывать вовсе:
+#   сервер сам возьмёт первую доступную учётку
+#   GET  /api/v1/connections · POST /api/v1/connections {service,token}
+#   POST /api/v1/connections/import {service} · /refresh {id} · DELETE /connections?id=
+
 # Боты из CLI
 sint bots list && sint bots add Ревизор --system "проверяешь код" --color "#3fb950"
 
@@ -119,7 +131,7 @@ sint demo --vault demo-vault
 [SXP.md](SXP.md) — протокол внешних инструментов vs MCP;
 [BREV.md](BREV.md) — сверка семантики BREV с референсом и два профиля языка.
 
-## ⬇ Скачать v1.3.0
+## ⬇ Скачать v1.4.0
 
 Готовые бинарники — в [**Releases**](https://github.com/kostyk348/sint-os/releases/latest):
 каждый тег `v*` собирается GitHub Actions (release-профиль, LTO thin) на четырёх раннерах.

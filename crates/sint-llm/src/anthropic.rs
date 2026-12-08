@@ -11,10 +11,23 @@ pub struct AnthropicProvider {
     pub base_url: String,
     pub api_key: Option<String>,
     pub model: String,
+    /// Режим авторизации: API-ключ (x-api-key) или OAuth-токен подписки
+    /// Claude Pro/Max (Bearer + обязательный beta-флаг oauth-2025-04-20).
+    pub auth: AuthMode,
     pub temperature: f64,
     pub max_tokens: Option<u64>,
     transport: CurlTransport,
     tokens: u64,
+}
+
+/// Способ аутентификации в Anthropic API.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuthMode {
+    /// Обычный API-ключ: заголовок x-api-key.
+    ApiKey,
+    /// OAuth-токен подписки (sk-ant-oat01-… из Claude Pro/Max):
+    /// Authorization: Bearer + anthropic-beta: oauth-2025-04-20.
+    OAuthBearer,
 }
 
 impl AnthropicProvider {
@@ -23,10 +36,19 @@ impl AnthropicProvider {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             api_key,
             model: model.into(),
+            auth: AuthMode::ApiKey,
             temperature: 0.7,
             max_tokens: Some(4096),
             transport: CurlTransport::new(180),
             tokens: 0,
+        }
+    }
+
+    /// OAuth-провайдер для токена подписки Claude (Pro/Max).
+    pub fn new_oauth(base_url: impl Into<String>, access_token: String, model: impl Into<String>) -> Self {
+        Self {
+            auth: AuthMode::OAuthBearer,
+            ..Self::new(base_url, Some(access_token), model)
         }
     }
 
@@ -36,7 +58,13 @@ impl AnthropicProvider {
             ("anthropic-version".to_string(), "2023-06-01".to_string()),
         ];
         if let Some(k) = &self.api_key {
-            h.push(("x-api-key".to_string(), k.clone()));
+            match self.auth {
+                AuthMode::ApiKey => h.push(("x-api-key".to_string(), k.clone())),
+                AuthMode::OAuthBearer => {
+                    h.push(("Authorization".to_string(), format!("Bearer {k}")));
+                    h.push(("anthropic-beta".to_string(), "oauth-2025-04-20".to_string()));
+                }
+            }
         }
         h
     }

@@ -206,31 +206,67 @@ pub fn build_factory_for(ctx: &ServeCtx, bot_spec: Option<&str>) -> Result<Provi
     } else if let Some(spec) = &ctx.provider_spec {
         spec.clone()
     } else if ctx.keystore.is_some() {
-        // Нет явной спеки: используем первый доступный облачный провайдер.
+        // Нет явной спеки: первый доступный бэкенд — облачные API-ключи,
+        // затем подключённые подписки (Claude/ChatGPT/Gemini), затем отказ.
         if ks.get("OPENAI_API_KEY").is_some() {
             "openai://gpt-4o-mini".to_string()
         } else if ks.get("ANTHROPIC_API_KEY").is_some() {
             "anthropic://claude-sonnet-4-5".to_string()
+        } else if ks.get("CLAUDE_OAUTH_TOKEN").is_some() {
+            "claude://claude-sonnet-4-5".to_string()
+        } else if ks.get("CHATGPT_ACCESS_TOKEN").is_some() {
+            "codex://gpt-5-codex".to_string()
+        } else if ks.get("GEMINI_API_KEY").is_some() {
+            "gemini://gemini-2.5-pro".to_string()
         } else {
-            return Err("нет провайдера: задайте модель и ключ в окне «Настройки» GUI \
-                        (или передайте --provider / sint login)"
+            return Err("нет провайдера: подключите подписку в окне «Подключения» GUI \
+                        или задайте модель и ключ в «Настройках»"
                 .into());
         }
     } else {
         "mock://demo".to_string()
     };
-    let provider = sint_llm::provider_from_spec_keystore(&spec, &ks)
-        .map_err(|e| format!("провайдер «{spec}»: {e}"))?;
-    Ok(Arc::new(move || {
-        // Фабрика пересобирает провайдера по спеке; для локальных серверов —
-        // это дешёвый spawn, для облака — новый HTTP-контекст.
-        let _ = &provider;
-        match sint_llm::provider_from_spec_keystore(&spec, &ks) {
-            Ok(p) => p,
-            Err(_) => Box::new(sint_llm::MockProvider::script(sint_llm::MockProvider::demo()))
-                as Box<dyn Provider>,
+    // Валидация спеки сразу (не ждать первого чата): ключ на месте?
+    if spec.starts_with("codex://") {
+        if ks.get("CHATGPT_ACCESS_TOKEN").is_none() {
+            return Err("codex://: нет CHATGPT_ACCESS_TOKEN — подключите учётку ChatGPT в окне «Подключения»".into());
         }
+    } else {
+        sint_llm::provider_from_spec_keystore(&spec, &ks).map_err(|e| format!("провайдер «{spec}»: {e}"))?;
+    }
+    Ok(Arc::new(move || {
+        // Фабрика пересобирает провайдера по спеке на каждый запрос — ключи
+        // могли обновиться (авто-refresh подписки пишет access-токен в keys.env).
+        codex_or_spec_provider(&spec, &ks)
     }))
+}
+
+/// Провайдер по спеке; для codex:// — напрямую, чтобы передать keystore
+/// (авто-refresh перезаписывает access-токен в keys.env).
+fn codex_or_spec_provider(spec: &str, ks: &KeyStore) -> Box<dyn Provider> {
+    if spec.starts_with("codex://") {
+        if let Some(ks_path) = ks.path.clone() {
+            let (_, rest) = spec.split_once("://").unwrap_or(("", ""));
+            let (model, base) = match rest.split_once('@') {
+                Some((m, b)) => (m.to_string(), Some(b.to_string())),
+                None => (rest.to_string(), None),
+            };
+            if let Some(access) = ks.get("CHATGPT_ACCESS_TOKEN") {
+                let mut p = sint_llm::codex::CodexProvider::new(
+                    base.unwrap_or_else(|| sint_llm::codex::CODEX_BASE.into()),
+                    access,
+                    ks.get("CHATGPT_ACCOUNT_ID"),
+                    model,
+                );
+                p.with_refresh(ks.get("CHATGPT_REFRESH_TOKEN"), Some(ks_path));
+                return Box::new(p);
+            }
+        }
+    }
+    match sint_llm::provider_from_spec_keystore(spec, ks) {
+        Ok(p) => p,
+        Err(_) => Box::new(sint_llm::MockProvider::script(sint_llm::MockProvider::demo())) as Box<dyn Provider>,
+    }
 }
 
 // ━━━━━━━━━━ маршруты /api/v1 ━━━━━━━━━━
@@ -245,6 +281,13 @@ fn ok(v: Value) -> V1Response {
 }
 fn err(status: u16, msg: &str) -> V1Response {
     V1Response { status, body: json!({"error": msg}).to_string().into_bytes() }
+}
+
+/// Ответ подключения: метаданные + человекочитаемый срок действия.
+fn conn_resp(c: crate::connections::Connection) -> Value {
+    let mut cv = c.to_json();
+    cv["expiry"] = json!(crate::connections::expiry_note(c.expires_at));
+    json!({"ok": true, "connection": cv})
 }
 
 /// Обработать запрос /api/v1/*. `stream` — сокет для чата (NDJSON-стриминг);
@@ -352,6 +395,39 @@ pub fn handle<W: std::io::Write>(
                 }
             }
             Some(ok(provider_status(ctx)))
+        }
+
+        // ━━ подключения подписок: Claude / ChatGPT / Gemini / OpenCode ━━
+        ("GET", "/connections") => Some(ok(crate::connections::status(ctx))),
+        ("POST", "/connections/import") => {
+            let service = body["service"].as_str().unwrap_or_default();
+            match crate::connections::import_from_cli(ctx, service) {
+                Ok(c) => Some(ok(conn_resp(c))),
+                Err(e) => Some(err(400, &e)),
+            }
+        }
+        ("POST", "/connections") => {
+            let service = body["service"].as_str().unwrap_or_default();
+            let token = body["token"].as_str().unwrap_or_default();
+            let account = body["account_id"].as_str().unwrap_or_default();
+            match crate::connections::connect_manual(ctx, service, token, account) {
+                Ok(c) => Some(ok(conn_resp(c))),
+                Err(e) => Some(err(400, &e)),
+            }
+        }
+        ("POST", "/connections/refresh") => {
+            let id = body["id"].as_str().unwrap_or_default();
+            match crate::connections::refresh(ctx, id) {
+                Ok(c) => Some(ok(json!({"ok": true, "connection": c.to_json()}))),
+                Err(e) => Some(err(400, &e)),
+            }
+        }
+        ("DELETE", "/connections") => {
+            let id = query_param("id").unwrap_or_default();
+            match crate::connections::disconnect(ctx, &id) {
+                Ok(()) => Some(ok(json!({"ok": true, "disconnected": id}))),
+                Err(e) => Some(err(400, &e)),
+            }
         }
 
         // ━━ боты: профили агентов ━━
@@ -893,7 +969,7 @@ mod tests {
             ..Default::default()
         };
         // список пустых: подписки выключены
-        let (st, v) = call(&ctx, "GET", "/keys", json!({}));
+        let (st, _) = call(&ctx, "GET", "/keys", json!({}));
         assert_eq!(st, 400, "нет файла ключей — подписки выключены");
         // создать pro-ключ
         let (st, v) = call(&ctx, "POST", "/keys", json!({"plan": "pro"}));

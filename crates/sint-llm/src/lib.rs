@@ -14,6 +14,7 @@
 //! TLS-клиент не меняет API трейта.
 
 pub mod anthropic;
+pub mod codex;
 pub mod mock;
 pub mod openai;
 
@@ -370,6 +371,38 @@ pub fn provider_from_spec_with_env(
                 model,
             )))
         }
+        // Подписка Claude Pro/Max: OAuth-токен учётки (Claude Code).
+        "claude" => {
+            let token = env("CLAUDE_OAUTH_TOKEN")
+                .ok_or_else(|| LlmError::NoKey("CLAUDE_OAUTH_TOKEN".into()))?;
+            Ok(Box::new(AnthropicProvider::new_oauth(
+                base.unwrap_or_else(|| "https://api.anthropic.com/v1".into()),
+                token,
+                model,
+            )))
+        }
+        // Подписка ChatGPT Plus/Pro: Codex-бэкенд (Responses API).
+        "codex" => {
+            let token = env("CHATGPT_ACCESS_TOKEN")
+                .ok_or_else(|| LlmError::NoKey("CHATGPT_ACCESS_TOKEN".into()))?;
+            let mut p = codex::CodexProvider::new(
+                base.unwrap_or_else(|| codex::CODEX_BASE.into()),
+                token,
+                env("CHATGPT_ACCOUNT_ID"),
+                model,
+            );
+            p.with_refresh(env("CHATGPT_REFRESH_TOKEN"), None);
+            Ok(Box::new(p))
+        }
+        // Gemini (AI Studio API key) — официальная OpenAI-совместимость.
+        "gemini" => {
+            let key = env("GEMINI_API_KEY").ok_or_else(|| LlmError::NoKey("GEMINI_API_KEY".into()))?;
+            Ok(Box::new(OpenAiProvider::new(
+                base.unwrap_or_else(|| "https://generativelanguage.googleapis.com/v1beta/openai".into()),
+                Some(key),
+                model,
+            )))
+        }
         "local" => {
             let base = base
                 .clone()
@@ -377,7 +410,7 @@ pub fn provider_from_spec_with_env(
             Ok(Box::new(OpenAiProvider::new(base, env("OPENAI_API_KEY"), model)))
         }
         other => Err(LlmError::Parse(format!(
-            "неизвестная схема провайдера: {other} (openai|anthropic|local|mock)"
+            "неизвестная схема провайдера: {other} (openai|anthropic|claude|codex|gemini|local|mock)"
         ))),
     }
 }
@@ -508,8 +541,7 @@ impl KeyStore {
     }
 
     /// Записать/обновить ключ в файле (создаёт каталог, chmod 600).
-    pub fn set(&self, name: &str, value: &str) -> Result<(), std::io::Error> {
-        let path = self.path.clone().expect("KeyStore::set без пути");
+    pub fn set(&self, name: &str, value: &str) -> Result<(), std::io::Error> {        let path = self.path.clone().expect("KeyStore::set без пути");
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -530,6 +562,25 @@ impl KeyStore {
             let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
         }
         Ok(())
+    }
+
+    /// Удалить переменную из файла (для «Отключить» у подключений).
+    /// Файла нет — ок; ключа нет — ок.
+    pub fn remove(&self, name: &str) {
+        let Some(path) = self.path.as_ref() else {
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| {
+                let t = l.trim();
+                !(t.starts_with(name) && t.contains('=') && t.split('=').next() == Some(name))
+            })
+            .collect();
+        let _ = std::fs::write(path, lines.join("\n") + "\n");
     }
 }
 
