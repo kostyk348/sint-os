@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SINT-OS · GUI v4.2</title>
+<title>SINT-OS · GUI v4.3</title>
 <style>
 /* ━━━━━━━━━━━ дизайн-система v1.0: токены, тёмная/светлая темы ━━━━━━━━━━━ */
 :root {
@@ -327,6 +327,7 @@ button { cursor: pointer; }
   <div class="actions">
     <button class="btn" id="btn-new-chat" title="Новое окно чата">＋ Чат</button>
     <button class="btn" id="btn-new-bot" title="Новый бот">＋ Бот</button>
+    <button class="btn" id="btn-settings" title="Провайдер, API-ключи, подписки — Alt+P">⚙ Настройки</button>
     <button class="btn icon" id="btn-arrange" title="Разложить окна каскадом">▦</button>
     <button class="btn icon" id="btn-tiles" title="Замостить окна">▦▦</button>
     <div class="sep"></div>
@@ -362,12 +363,28 @@ const el = (tag, cls, text) => {
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 const API = {
+  /* Активный ключ подписки: хранится в localStorage и идёт в Bearer
+     на каждый запрос. Создаётся в «Настройки → Ключи», полный ключ
+     показывается один раз. */
+  key: localStorage.getItem('sint_api_key') || '',
+  setKey(k) {
+    API.key = k || '';
+    if (k) localStorage.setItem('sint_api_key', k);
+    else localStorage.removeItem('sint_api_key');
+  },
   async json(path, opts) {
+    opts = opts || {};
+    const h = Object.assign({}, opts.headers || {});
+    if (API.key) h['Authorization'] = 'Bearer ' + API.key;
+    opts.headers = h;
     const r = await fetch(path, opts);
     const t = await r.text();
     let v = null;
     try { v = JSON.parse(t); } catch { v = { error: t.slice(0, 200) }; }
-    if (!r.ok) throw Object.assign(new Error(v.error || r.status), { status: r.status, data: v });
+    if (!r.ok) {
+      if (r.status === 401) toast('401 — нужен Bearer-ключ: ⚙ Настройки → Ключи', 'err');
+      throw Object.assign(new Error(v.error || r.status), { status: r.status, data: v });
+    }
     return v;
   },
   get: p => API.json(p),
@@ -920,11 +937,18 @@ async function sendChat(w) {
   const foot = q => $('[data-f="' + q + '"]', w.el);
   try {
     const r = await fetch('/api/v1/chat', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, API.key ? { 'Authorization': 'Bearer ' + API.key } : {}),
       body: JSON.stringify({ task, bot: bot || undefined, session: w.el.dataset.session || undefined }),
       signal: ac.signal,
     });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
+    if (!r.ok) {
+      // тело ошибки уже содержит человеческое объяснение (лимит плана,
+      // выключенный чат, нет провайдера) — показываем его целиком
+      let msg = 'HTTP ' + r.status;
+      try { const j = await r.json(); if (j.error) msg = j.error; } catch {}
+      throw new Error(msg);
+    }
     const reader = r.body.getReader();
     const dec = new TextDecoder();
     let buf = '';
@@ -1043,6 +1067,15 @@ function openBotsWindow() {
       </div>`,
     onShown: renderBots,
   });
+  // «＋ Новый бот» внутри окна: у топбарной кнопки обработчик есть, у этой
+  // раньше не было — клик молча ничего не делал (живой баг из жалобы
+  // «бот не добавляется»). Защита от повторного биндинга при повторном
+  // открытии окна: createWindow возвращает существующее.
+  const addBtn = $('[data-act=add]', w.el);
+  if (addBtn && !addBtn.dataset.bound) {
+    addBtn.dataset.bound = '1';
+    addBtn.addEventListener('click', () => botForm(w, null));
+  }
   return w;
 }
 
@@ -1084,7 +1117,9 @@ function renderBots(w) {
   if (!w) return;
   const list = $('[data-region=list]', w.el);
   list.innerHTML = '';
-  if (!App.bots.length) list.appendChild(el('div', 'empty', 'Ботов нет — создайте первый профиль.'));
+  const gate = featureGate('bots', 'sint serve --workspace .');
+  if (gate) { list.innerHTML = gate; return; }
+  if (!App.bots.length) list.appendChild(el('div', 'empty', 'Ботов нет — создайте первый профиль кнопкой «＋ Новый бот».'));
   const grid = el('div', 'bot-grid');
   App.bots.forEach(b => grid.appendChild(botCard(b)));
   list.appendChild(grid);
@@ -1521,6 +1556,207 @@ function paintSxp(w) {
     list.appendChild(tbl);
 }
 
+/* ═══════════════ Настройки: провайдер + ключи подписок ═══════════════ */
+function openSettingsWindow() {
+  return createWindow({
+    id: 'settings', title: 'Настройки', sub: 'провайдер · API-ключи · подписки', w: 780, h: 640,
+    html: `<div class="pane"><div class="pane-scroll" data-region="body">
+      <div data-region="provider"></div>
+      <div data-region="keys" style="border-top:1px solid var(--border);margin-top:10px"></div>
+    </div></div>`,
+    onShown: w => { renderProviderCfg(w); renderKeysCfg(w); },
+  });
+}
+
+function featureGate(feature, restartCmd) {
+  const s = App.status || {};
+  if (!s.features || s.features[feature] !== false) return null;
+  return `<div style="margin:12px;padding:12px;border:1px solid #f8514966;background:#f8514912;border-radius:var(--radius)">
+    <b>Функция выключена: сервер запущен без workspace.</b>
+    <div class="hint" style="margin-top:6px">Перезапустите сервер: <span class="mono">${esc(restartCmd)}</span>
+    (с версии 1.3.0 workspace включён по умолчанию; чистый инспектор — <span class="mono">--no-workspace</span>).</div></div>`;
+}
+
+async function renderProviderCfg(w) {
+  const reg = $('[data-region=provider]', w.el);
+  reg.innerHTML = '<div class="empty"><span class="spin"></span></div>';
+  let p;
+  try { p = await API.get('/api/v1/provider'); }
+  catch (e) {
+    reg.innerHTML = '';
+    reg.appendChild(el('div', 'empty', 'Провайдер недоступен: ' + e.message));
+    return;
+  }
+  const dot = on => on ? '<span style="color:#3fb950">●</span>' : '<span style="color:var(--fg-faint)">○</span>';
+  reg.innerHTML = `
+    <div class="toolbar"><b style="font-size:12px">Провайдер и API-ключи модели</b>
+      <span class="hint">ключи → .sint/keys.env (600) · модель → .sint/provider.txt · без перезапуска</span></div>
+    <div style="padding:10px 14px">
+      <div class="hint" style="margin-bottom:8px">Сейчас действует: <b class="mono" style="color:var(--fg)">${esc(p.effective)}</b>
+        &nbsp;·&nbsp; ключи: OpenAI ${dot(p.keys.openai)} Anthropic ${dot(p.keys.anthropic)}</div>
+      <div class="form-2col">
+        <div class="field"><label>Модель для чата (пусто — авто по ключам)</label>
+          <input type="text" data-f="spec" spellcheck="false"
+                 placeholder="openai://gpt-4o-mini · anthropic://claude-sonnet-4-5 · local://qwen@http://127.0.0.1:8080/v1"
+                 value="${esc(p.override || '')}"></div>
+        <div class="field"><label>Ключ провайдера (вставить сюда)</label>
+          <input type="password" data-f="apikey" spellcheck="false" autocomplete="off" placeholder="sk-…"></div>
+      </div>
+      <div class="field"><label>Куда записать ключ</label>
+        <select data-f="keyname" style="background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:6px 8px;width:100%">
+          <option value="OPENAI_API_KEY">OPENAI_API_KEY — OpenAI / совместимый API</option>
+          <option value="ANTHROPIC_API_KEY">ANTHROPIC_API_KEY — Anthropic</option>
+        </select></div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:2px">
+        <button class="btn primary" data-act="save-provider">Сохранить и применить</button>
+        <button class="btn" data-act="clear-spec" ${p.override ? '' : 'disabled'}>Убрать модель</button>
+        <span class="hint">спека из поля выше, ключ из поля ключа; можно оба сразу</span>
+      </div>
+    </div>`;
+  $('[data-act=save-provider]', reg).addEventListener('click', async () => {
+    const spec = $('[data-f=spec]', reg).value.trim();
+    const kv = $('[data-f=apikey]', reg).value.trim();
+    const kn = $('[data-f=keyname]', reg).value;
+    const body = {};
+    if (spec) body.spec = spec;
+    if (kv) body.set_keys = { [kn]: kv };
+    if (!Object.keys(body).length) { toast('Нечего сохранять: введите модель или ключ', 'err'); return; }
+    try {
+      const r = await API.post('/api/v1/provider', body);
+      toast('Применено: ' + r.effective, 'ok');
+      if (App.status) App.status.provider = r.effective;
+      renderProviderCfg(w);
+      renderTopbar();
+    } catch (e) { toast(e.message, 'err'); }
+  });
+  $('[data-act=clear-spec]', reg).addEventListener('click', async () => {
+    try {
+      const r = await API.post('/api/v1/provider', { spec: '' });
+      toast('Override убран — действует: ' + r.effective, 'ok');
+      renderProviderCfg(w);
+    } catch (e) { toast(e.message, 'err'); }
+  });
+}
+
+const PLAN_ORDER = ['free', 'pro', 'team'];
+const PLAN_LABEL = { free: 'free · 50k', pro: 'pro · 1M', team: 'team · 10M' };
+
+async function renderKeysCfg(w) {
+  const reg = $('[data-region=keys]', w.el);
+  reg.innerHTML = '<div class="empty"><span class="spin"></span></div>';
+  let d;
+  try { d = await API.get('/api/v1/keys'); }
+  catch {
+    // Подписки ещё не включены: панель первого ключа.
+    reg.innerHTML = `
+      <div class="toolbar"><b style="font-size:12px">Ключи и подписки (SINT API)</b>
+        <span class="hint">free 50k · pro 1M · team 10M токенов</span></div>
+      <div style="padding:10px 14px">
+        <div class="hint" style="margin-bottom:8px">Подписки выключены: ни одного ключа не создано. Первый созданный
+        ключ <b>включит авторизацию Bearer</b> для всех клиентов сервера; в этом браузере он сохранится как активный
+        и все запросы GUI будут подписываться автоматически.</div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          ${planSelect()}
+          <button class="btn primary" data-act="create-key">Создать первый ключ</button>
+        </div>
+      </div>`;
+    bindCreateKey(reg, w);
+    return;
+  }
+  const bar = (used, limit) => {
+    const pc = limit ? Math.min(100, Math.round(used * 100 / limit)) : 0;
+    const col = pc > 90 ? '#f85149' : pc > 60 ? '#d29922' : '#3fb950';
+    return `<div style="height:6px;background:var(--bg);border:1px solid var(--border);border-radius:4px;overflow:hidden;margin-top:3px"><div style="height:100%;width:${pc}%;background:${col}"></div></div>`;
+  };
+  reg.innerHTML = `
+    <div class="toolbar"><b style="font-size:12px">Ключи и подписки (SINT API)</b>
+      <span class="hint">${d.auth ? 'авторизация Bearer включена' : 'авторизация выключена (локальный режим)'} · ${esc(d.file || '')} · источник: ${esc(d.source)}</span></div>
+    <div style="padding:10px 14px">
+      <table class="tbl"><thead><tr><th>Ключ</th><th>План</th><th style="width:36%">Расход</th><th></th></tr></thead><tbody>
+      ${(d.keys || []).map(k => `<tr>
+        <td class="mono">${esc(k.key)}</td>
+        <td>${esc(k.plan)}</td>
+        <td><div class="hint num">${k.tokens_used} / ${k.tokens_limit}</div>${bar(k.tokens_used, k.tokens_limit)}</td>
+        <td style="white-space:nowrap">
+          <button class="btn" data-act="cycle-plan" data-key="${esc(k.id || k.key)}" data-plan="${esc(k.plan)}" title="сменить тариф">план →</button>
+          <button class="btn danger" data-act="revoke" data-key="${esc(k.id || k.key)}">отозвать</button>
+        </td></tr>`).join('')}
+      </tbody></table>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px">
+        ${planSelect()}
+        <button class="btn primary" data-act="create-key">＋ Выдать ключ</button>
+        <span class="hint">полный ключ показывается один раз</span>
+        <span class="grow"></span>
+        ${API.key ? '<button class="btn" data-act="forget">Забыть ключ этого браузера</button>' : '<span class="hint">активный Bearer: не задан</span>'}
+      </div>
+    </div>`;
+  bindCreateKey(reg, w);
+  $$('[data-act=revoke]', reg).forEach(b => b.addEventListener('click', async () => {
+    if (!confirm('Отозвать ключ ' + b.dataset.key + '? Клиенты с ним получат 401.')) return;
+    try {
+      await API.del('/api/v1/keys?key=' + encodeURIComponent(b.dataset.key));
+      toast('Ключ отозван', 'ok');
+      renderKeysCfg(w);
+    } catch (e) { toast(e.message, 'err'); }
+  }));
+  $$('[data-act=cycle-plan]', reg).forEach(b => b.addEventListener('click', async () => {
+    const next = PLAN_ORDER[(PLAN_ORDER.indexOf(b.dataset.plan) + 1) % PLAN_ORDER.length];
+    if (!confirm('Сменить тариф на «' + next + '» (' + PLAN_LABEL[next] + ' ток.)?')) return;
+    try {
+      await API.post('/api/v1/keys/plan', { key: b.dataset.key, plan: next });
+      toast('Тариф → ' + next, 'ok');
+      renderKeysCfg(w);
+    } catch (e) { toast(e.message, 'err'); }
+  }));
+  const forget = $('[data-act=forget]', reg);
+  if (forget) forget.addEventListener('click', () => {
+    API.setKey('');
+    toast('Ключ этого браузера забыт — сервер в локальном режиме для вас', 'ok');
+    renderKeysCfg(w);
+  });
+}
+
+function planSelect() {
+  return `<select data-f="plan" style="background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:6px 8px">
+    ${PLAN_ORDER.map(p => `<option value="${p}">${PLAN_LABEL[p]}</option>`).join('')}</select>`;
+}
+
+function bindCreateKey(reg, w) {
+  const btn = $('[data-act=create-key]', reg);
+  if (!btn) return;
+  btn.addEventListener('click', async () => {
+    const plan = ($('[data-f=plan]', reg) || {}).value || 'free';
+    try {
+      const r = await API.post('/api/v1/keys', { plan });
+      API.setKey(r.key); // подписались: ключ активен в этом браузере
+      showCreatedKey(w, r);
+      renderKeysCfg(w);
+      renderTopbar();
+    } catch (e) { toast(e.message, 'err'); }
+  });
+}
+
+function showCreatedKey(w, r) {
+  const reg = $('[data-region=keys]', w.el);
+  if (!reg) return;
+  const box = el('div');
+  box.innerHTML = `
+    <div style="margin:0 0 10px;padding:12px;border:1px solid #3fb95066;background:#3fb95014;border-radius:var(--radius)">
+      <b>Новый ключ — план «${esc(r.plan)}», лимит ${r.tokens_limit} ток.</b> <span class="hint">показан один раз</span>
+      <div class="mono" style="margin:8px 0;word-break:break-all;font-size:13px">${esc(r.key)}</div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button class="btn primary" data-act="copy">⧉ Скопировать</button>
+        <span class="hint">уже сохранён в этом браузере как активный Bearer</span>
+      </div>
+    </div>`;
+  reg.prepend(box);
+  $('[data-act=copy]', box).addEventListener('click', () => {
+    const done = () => toast('Скопировано', 'ok');
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(r.key).then(done).catch(() => {});
+    else { const ta = el('textarea'); ta.value = r.key; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); done(); } catch {} ta.remove(); }
+  });
+}
+
 /* ═══════════════ Расход ═══════════════ */
 async function refreshUsageBadge() {
   try {
@@ -1548,7 +1784,10 @@ async function renderUsage(w) {
     const total = (data.entries || []).reduce((a, e) => a + (e.tokens || 0), 0);
     const head = el('div');
     head.innerHTML = `<div style="display:flex;gap:14px;align-items:baseline;margin-bottom:12px">
-      <b style="font-size:22px;font-family:var(--mono)">${total}</b><span class="hint">токенов всего</span></div>`;
+      <b style="font-size:22px;font-family:var(--mono)">${total}</b><span class="hint">токенов всего</span>
+      <span class="grow"></span>
+      <button class="btn" data-act="open-keys" title="создать ключ, сменить тариф, отозвать">⚙ Ключи и подписки</button></div>`;
+    $('[data-act=open-keys]', head).addEventListener('click', () => { const w = openSettingsWindow(); w.el.scrollIntoView({ block: 'start' }); });
     list.appendChild(head);
     const tbl = el('table', 'tbl');
     tbl.innerHTML = `<thead><tr><th>Ключ</th><th class="num">Запросы</th><th class="num">Токены</th></tr></thead>`;
@@ -1563,7 +1802,7 @@ async function renderUsage(w) {
   } catch (e) { list.innerHTML = ''; list.appendChild(el('div', 'empty', e.message)); }
 }
 
-/* ═══════════════ Горячие клавиши + быстрый переключатель окон (GUI v4.2) ═══════════════
+/* ═══════════════ Горячие клавиши + быстрый переключатель окон (GUI v4.3) ═══════════════
    Alt-комбинации вместо Ctrl: браузер не перехватывает их для страниц
    (Ctrl+T/N/W зарезервированы, Ctrl+1..9 переключают вкладки браузера). */
 const HOTKEYS = [
@@ -1571,6 +1810,7 @@ const HOTKEYS = [
   ['Alt+C / Alt+B', 'новый чат / окно ботов'],
   ['Alt+S / Alt+R', 'сессии / прогоны (.eml)'],
   ['Alt+N / Alt+X / Alt+U', 'навыки / SXP-серверы / расход'],
+  ['Alt+P', 'настройки: провайдер · ключи · подписки'],
   ['Alt+1…9', 'фокус окна по номеру в доке'],
   ['Ctrl+= · Ctrl+− · Ctrl+0', 'зум холста + / − / сброс'],
   ['F2', 'показать все окна (fit)'],
@@ -1681,6 +1921,7 @@ function initHotkeys() {
     if (alt && e.code === 'KeyN') { e.preventDefault(); openSkillsWindow(); return; }
     if (alt && e.code === 'KeyX') { e.preventDefault(); openSxpWindow(); return; }
     if (alt && e.code === 'KeyU') { e.preventDefault(); openUsageWindow(); return; }
+    if (alt && e.code === 'KeyP') { e.preventDefault(); openSettingsWindow(); return; }
     if (alt && /^[1-9]$/.test(e.key)) {
       e.preventDefault();
       const w = [...WM.wins.values()][Number(e.key) - 1];
@@ -1705,7 +1946,8 @@ function renderTopbar() {
     <span>ws: <b>${esc(s.workspace || '—')}</b></span>
     <span>provider: <b>${esc(s.provider || '—')}</b></span>
     <span data-meta="tokens">токенов: —</span>
-    <span>ботов: <b>${App.bots.length}</b></span>`;
+    <span>ботов: <b>${App.bots.length}</b></span>
+    <span data-meta="auth">доступ: <b>${s.auth ? 'подписки вкл' : 'локальный'}</b></span>`;
   $('#brand-ver').textContent = 'v' + (s.version || '1.0.0');
 }
 
@@ -1719,6 +1961,7 @@ async function init() {
 
   $('#btn-new-chat').addEventListener('click', () => openChat({}));
   $('#btn-new-bot').addEventListener('click', () => { const w = openBotsWindow(); botForm(w, null); });
+  $('#btn-settings').addEventListener('click', openSettingsWindow);
   $('#btn-arrange').addEventListener('click', arrangeCascade);
   $('#btn-tiles').addEventListener('click', arrangeTiles);
   $('#btn-zoom-in').addEventListener('click', () => zoomAt(desk.clientWidth / 2, desk.clientHeight / 2, 1.25));

@@ -8,7 +8,6 @@
 //! сервер работает в локальном режиме без авторизации (inspector-стиль).
 
 use std::io::Write as _;
-use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -41,10 +40,20 @@ pub struct ServeCtx {
 
 #[derive(Clone, Debug)]
 pub struct ApiKey {
+    /// Стабильный не-секретный id (12 hex из blake3 ключа): GUI видит только
+    /// маску, а менять план/отзывать по маске нельзя — управляются по id.
+    /// Полный ключ владельцем тоже принимается (CLI-совместимость).
+    pub id: String,
     pub key: String,
     pub plan: String,
     pub tokens_limit: u64,
     pub tokens_used: u64,
+}
+
+/// id = первые 12 hex blake3(полный ключ): не секрет, восстановить ключ нельзя.
+fn key_id(key: &str) -> String {
+    let h = blake3::hash(key.as_bytes()).to_hex();
+    h.to_string()[..12].to_string()
 }
 
 pub const PLAN_LIMITS: &[(&str, u64)] = &[("free", 50_000), ("pro", 1_000_000), ("team", 10_000_000)];
@@ -55,6 +64,30 @@ pub fn plan_limit(plan: &str) -> u64 {
         .find(|(p, _)| *p == plan)
         .map(|(_, l)| *l)
         .unwrap_or(50_000)
+}
+
+/// Файл подписок для АВТОРИЗАЦИИ: явный `--keys` приоритетен; иначе
+/// автопуть `workspace/.sint/api-keys.json` — но только если он уже
+/// существует. Первый ключ, созданный через GUI, включает авторизацию
+/// со следующего запроса (режим подписок).
+fn keys_file_effective(ctx: &ServeCtx) -> Option<PathBuf> {
+    if let Some(p) = &ctx.keys_file {
+        return Some(p.clone());
+    }
+    let ws = ctx.workspace.as_ref()?;
+    let p = ws.join(".sint").join("api-keys.json");
+    p.exists().then_some(p)
+}
+
+/// Файл подписок для МЕНЕДЖМЕНТА (создать/отозвать): как effective,
+/// но автопуть возвращается даже если файла ещё нет (нужен workspace).
+fn keys_file_manage(ctx: &ServeCtx) -> Option<PathBuf> {
+    if let Some(p) = &ctx.keys_file {
+        return Some(p.clone());
+    }
+    ctx.workspace
+        .as_ref()
+        .map(|ws| ws.join(".sint").join("api-keys.json"))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -73,8 +106,10 @@ impl ApiKeys {
         };
         for k in v["keys"].as_array().cloned().unwrap_or_default() {
             let plan = k["plan"].as_str().unwrap_or("free").to_string();
+            let key = k["key"].as_str().unwrap_or_default().to_string();
             out.keys.push(ApiKey {
-                key: k["key"].as_str().unwrap_or_default().to_string(),
+                id: k["id"].as_str().map(str::to_string).unwrap_or_else(|| key_id(&key)),
+                key,
                 plan: plan.clone(),
                 tokens_limit: k["tokens_limit"].as_u64().unwrap_or_else(|| plan_limit(&plan)),
                 tokens_used: k["tokens_used"].as_u64().unwrap_or(0),
@@ -88,7 +123,7 @@ impl ApiKeys {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         let v = json!({"keys": self.keys.iter().map(|k| json!({
-            "key": k.key, "plan": k.plan,
+            "id": k.id, "key": k.key, "plan": k.plan,
             "tokens_limit": k.tokens_limit, "tokens_used": k.tokens_used,
         })).collect::<Vec<_>>()});
         std::fs::write(path, v.to_string()).map_err(|e| e.to_string())
@@ -99,6 +134,7 @@ impl ApiKeys {
         let mut raw = format!("sk-sint-{:x}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64);
         raw.truncate(38);
         let k = ApiKey {
+            id: key_id(&raw),
             key: raw,
             plan: plan.to_string(),
             tokens_limit: plan_limit(plan),
@@ -156,8 +192,17 @@ pub fn build_factory(ctx: &ServeCtx) -> Result<ProviderFactory, String> {
 /// Фабрика провайдера: спецификация бота переопределяет серверную.
 pub fn build_factory_for(ctx: &ServeCtx, bot_spec: Option<&str>) -> Result<ProviderFactory, String> {
     let ks = KeyStore { path: ctx.keystore.clone() };
+    // Override из GUI (.sint/provider.txt) приоритетнее серверной спеки.
+    let gui_override: Option<String> = ctx.workspace.as_ref().and_then(|ws| {
+        std::fs::read_to_string(ws.join(".sint").join("provider.txt"))
+            .ok()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+    });
     let spec = if let Some(spec) = bot_spec {
         spec.to_string()
+    } else if let Some(spec) = &gui_override {
+        spec.clone()
     } else if let Some(spec) = &ctx.provider_spec {
         spec.clone()
     } else if ctx.keystore.is_some() {
@@ -167,7 +212,9 @@ pub fn build_factory_for(ctx: &ServeCtx, bot_spec: Option<&str>) -> Result<Provi
         } else if ks.get("ANTHROPIC_API_KEY").is_some() {
             "anthropic://claude-sonnet-4-5".to_string()
         } else {
-            return Err("нет провайдера: укажите --provider или выполните sint login".into());
+            return Err("нет провайдера: задайте модель и ключ в окне «Настройки» GUI \
+                        (или передайте --provider / sint login)"
+                .into());
         }
     } else {
         "mock://demo".to_string()
@@ -202,15 +249,20 @@ fn err(status: u16, msg: &str) -> V1Response {
 
 /// Обработать запрос /api/v1/*. `stream` — сокет для чата (NDJSON-стриминг);
 /// если чат выполнен, возвращается None (ответ уже ушел в сокет).
-pub fn handle(
+/// Дженерик по Write — вместо TcpStream тесты подставляют заглушку.
+pub fn handle<W: std::io::Write>(
     ctx: &ServeCtx,
     method: &str,
     path_full: &str,
     body: &Value,
     auth: Option<&str>,
-    stream: &mut TcpStream,
+    stream: &mut W,
 ) -> Option<V1Response> {
-    let keys = ctx.keys_file.as_ref().map(|p| ApiKeys::load(p));
+    // Авторизация активна, если есть файл ключей И в нём хотя бы один ключ:
+    // пустой файл (всё отозвано) возвращает сервер в локальный режим.
+    let keys = keys_file_effective(ctx)
+        .map(|p| ApiKeys::load(&p))
+        .filter(|ks| !ks.keys.is_empty());
     let (path, query) = match path_full.split_once('?') {
         Some((p, q)) => (p, q),
         None => (path_full, ""),
@@ -230,19 +282,77 @@ pub fn handle(
             .map(str::trim);
         match token.and_then(|t| ks.verify(t)) {
             Some(k) => auth_key = Some(k),
-            None => return Some(err(401, "нужен валидный Bearer-ключ (sint api keys add)")),
+            None => return Some(err(401, "нужен валидный Bearer-ключ: создайте его в GUI («⚙ Настройки → Ключи») или через sint login")),
         }
     }
 
     match (method, path.trim_start_matches("/api/v1")) {
-        ("GET", "/status") => Some(ok(json!({
-            "proto": "sint-api/v1",
-            "version": env!("CARGO_PKG_VERSION"),
-            "workspace": ctx.workspace.as_ref().map(|w| w.display().to_string()),
-            "provider": ctx.provider_spec,
-            "auth": keys.is_some(),
-            "bots": ctx.workspace.as_ref().map(|w| bots::load(w).len()).unwrap_or(0),
-        }))),
+        ("GET", "/status") => {
+            let kf_eff = keys_file_effective(ctx);
+            Some(ok(json!({
+                "proto": "sint-api/v1",
+                "version": env!("CARGO_PKG_VERSION"),
+                "workspace": ctx.workspace.as_ref().map(|w| w.display().to_string()),
+                "provider": ctx.provider_spec,
+                "auth": kf_eff.is_some(),
+                "bots": ctx.workspace.as_ref().map(|w| bots::load(w).len()).unwrap_or(0),
+                "features": {
+                    "chat": ctx.workspace.is_some(),
+                    "bots": ctx.workspace.is_some(),
+                    "skills": ctx.workspace.is_some(),
+                    "sxp": ctx.workspace.is_some(),
+                },
+                "keys_file": kf_eff.as_ref().map(|p| p.display().to_string()),
+            })))
+        }
+
+        // ━━ провайдер: модель + ключи прямо из GUI ━━
+        ("GET", "/provider") => Some(ok(provider_status(ctx))),
+        ("POST", "/provider") => {
+            let Some(ws) = ctx.workspace.clone() else {
+                return Some(err(400, "провайдер живёт в workspace: нужен --workspace"));
+            };
+            let sint = ws.join(".sint");
+            // Ключи провайдера: пишем в .sint/keys.env (права 600, KeyStore).
+            if let Some(map) = body["set_keys"].as_object() {
+                let ks = KeyStore { path: Some(sint.join("keys.env")) };
+                for (name, v) in map {
+                    let val = v.as_str().unwrap_or_default().trim().to_string();
+                    if val.is_empty() {
+                        continue;
+                    }
+                    let valid_name = !name.is_empty()
+                        && name
+                            .chars()
+                            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+                    if !valid_name {
+                        return Some(err(400, "имя переменной ключа: ЗАГЛАВНЫЕ_БУКВЫ, цифры и «_»"));
+                    }
+                    if let Err(e) = ks.set(name, &val) {
+                        return Some(err(500, &format!("запись {name} в keys.env: {e}")));
+                    }
+                }
+            }
+            // Спека модели: пишем в .sint/provider.txt; пустая строка — убрать.
+            if body.as_object().map(|o| o.contains_key("spec")).unwrap_or(false) {
+                let spec = body["spec"].as_str().map(str::trim).unwrap_or_default();
+                let spec_path = sint.join("provider.txt");
+                if spec.is_empty() {
+                    let _ = std::fs::remove_file(&spec_path);
+                } else if !spec.contains("://") {
+                    return Some(err(
+                        400,
+                        "спека провайдера: mock://demo · openai://модель · anthropic://модель · local://модель@http://…",
+                    ));
+                } else {
+                    let _ = std::fs::create_dir_all(&sint);
+                    if let Err(e) = std::fs::write(&spec_path, spec) {
+                        return Some(err(500, &format!("запись provider.txt: {e}")));
+                    }
+                }
+            }
+            Some(ok(provider_status(ctx)))
+        }
 
         // ━━ боты: профили агентов ━━
         ("GET", "/bots") => {
@@ -530,14 +640,95 @@ pub fn handle(
         // ━━ расход ━━
         ("GET", "/usage") => Some(ok(Ledger::summary(&ctx.sessions.parent().unwrap_or(Path::new("."))))),
         ("GET", "/keys") => {
-            let Some(kf) = &ctx.keys_file else {
-                return Some(err(400, "авторизация выключена"));
+            let Some(kf) = keys_file_effective(ctx) else {
+                return Some(err(
+                    400,
+                    "подписки выключены: ни одного ключа не создано (Настройки → «Создать первый ключ»)",
+                ));
             };
-            let ks = ApiKeys::load(kf);
-            Some(ok(json!({"keys": ks.keys.iter().map(|k| json!({
-                "key": mask(&k.key), "plan": k.plan,
-                "tokens_limit": k.tokens_limit, "tokens_used": k.tokens_used,
-            })).collect::<Vec<_>>()})))
+            let ks = ApiKeys::load(&kf);
+            Some(ok(json!({
+                "auth": keys.is_some(),
+                "source": if ctx.keys_file.is_some() { "cli" } else { "auto" },
+                "file": kf.display().to_string(),
+                "keys": ks.keys.iter().map(|k| json!({
+                    "id": k.id, "key": mask(&k.key), "plan": k.plan,
+                    "tokens_limit": k.tokens_limit, "tokens_used": k.tokens_used,
+                })).collect::<Vec<_>>(),
+            })))
+        }
+        // Создать ключ подписки. В локальном режиме (авторизация выключена)
+        // доступно любому локальному клиенту — это и есть «включить подписки»;
+        // при включённой авторизации нужен валидный Bearer (проверен выше).
+        ("POST", "/keys") => {
+            let Some(kf) = keys_file_manage(ctx) else {
+                return Some(err(400, "нужен --workspace или --keys для хранения ключей"));
+            };
+            let plan = body["plan"].as_str().unwrap_or("free");
+            if !PLAN_LIMITS.iter().any(|(p, _)| *p == plan) {
+                return Some(err(400, "план: free | pro | team"));
+            }
+            let k = match ApiKeys::create(&kf, plan) {
+                Ok(k) => k,
+                Err(e) => return Some(err(500, &e)),
+            };
+            Some(ok(json!({
+                "ok": true, "key": k.key, "plan": k.plan, "tokens_limit": k.tokens_limit,
+                "note": "полный ключ показан один раз; с этим запросом подписки включены",
+            })))
+        }
+        // Отозвать ключ: идентифицируем полным ключом (?key=sk-sint-…).
+        ("DELETE", "/keys") => {
+            let Some(kf) = keys_file_manage(ctx) else {
+                return Some(err(400, "нужен --workspace или --keys"));
+            };
+            let key = query_param("key").unwrap_or_default();
+            if key.is_empty() {
+                return Some(err(400, "нужен ?key= — полный ключ или его id"));
+            }
+            let mut ks = ApiKeys::load(&kf);
+            let before = ks.keys.len();
+            // идентифицируем полным ключом или стабильным id (GUI знает id)
+            ks.keys.retain(|k| k.key != key && k.id != key);
+            if ks.keys.len() == before {
+                return Some(err(404, "ключ не найден"));
+            }
+            if let Err(e) = ks.save(&kf) {
+                return Some(err(500, &e));
+            }
+            Some(ok(json!({"ok": true, "revoked": mask(&key)})))
+        }
+        // Смена тарифа: лимит пересчитывается, расход сохраняется.
+        ("POST", "/keys/plan") => {
+            let Some(kf) = keys_file_manage(ctx) else {
+                return Some(err(400, "нужен --workspace или --keys"));
+            };
+            let key = body["key"].as_str().unwrap_or_default();
+            let plan = body["plan"].as_str().unwrap_or_default();
+            if key.is_empty() {
+                return Some(err(400, "нужно поле key"));
+            }
+            if !PLAN_LIMITS.iter().any(|(p, _)| *p == plan) {
+                return Some(err(400, "план: free | pro | team"));
+            }
+            let limit = plan_limit(plan);
+            let mut ks = ApiKeys::load(&kf);
+            let mut found = false;
+            for k in ks.keys.iter_mut() {
+                if k.key == key || k.id == key {
+                    k.plan = plan.to_string();
+                    k.tokens_limit = limit;
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                return Some(err(404, "ключ не найден"));
+            }
+            if let Err(e) = ks.save(&kf) {
+                return Some(err(500, &e));
+            }
+            Some(ok(json!({"ok": true, "plan": plan, "tokens_limit": limit})))
         }
         _ => Some(err(404, "нет такого маршрута /api/v1")),
     }
@@ -595,6 +786,41 @@ fn mask(key: &str) -> String {
     }
 }
 
+/// Состояние провайдера для GET/POST /provider: эффективная спека
+/// (override GUI > серверная > авто по наличию ключей), наличие ключей.
+fn provider_status(ctx: &ServeCtx) -> Value {
+    let keystore = ctx
+        .workspace
+        .as_ref()
+        .map(|ws| ws.join(".sint").join("keys.env"));
+    let ks = keystore.as_ref().map(|p| KeyStore { path: Some(p.clone()) });
+    let has = |name: &str| ks.as_ref().map(|k| k.get(name).is_some()).unwrap_or(false);
+    let override_spec: Option<String> = ctx.workspace.as_ref().and_then(|ws| {
+        std::fs::read_to_string(ws.join(".sint").join("provider.txt"))
+            .ok()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+    });
+    let openai = has("OPENAI_API_KEY");
+    let anthropic = has("ANTHROPIC_API_KEY");
+    let auto = if openai {
+        "openai://gpt-4o-mini"
+    } else if anthropic {
+        "anthropic://claude-sonnet-4-5"
+    } else {
+        "mock://demo"
+    };
+    json!({
+        "workspace": ctx.workspace.as_ref().map(|w| w.display().to_string()),
+        "keystore": keystore.as_ref().map(|p| p.display().to_string()),
+        "keys": {"openai": openai, "anthropic": anthropic},
+        "override": override_spec,
+        "server": ctx.provider_spec,
+        "effective": override_spec.clone().or_else(|| ctx.provider_spec.clone()).unwrap_or_else(|| auto.to_string()),
+        "chat_ready": ctx.workspace.is_some(),
+    })
+}
+
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
@@ -611,5 +837,214 @@ impl ServeCtx {
         self.workspace
             .as_ref()
             .map(|w| w.join(".sint").join("sxp"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Уникальный tmp-workspace: тесты параллельны, общие папки вызывали
+    /// гонки (см. bots.rs::tmp).
+    fn tmp_ws() -> PathBuf {
+        static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let d = std::env::temp_dir().join(format!(
+            "sint-api-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(".sint")).unwrap();
+        d
+    }
+
+    fn call(ctx: &ServeCtx, method: &str, path: &str, body: Value) -> (u16, Value) {
+        call_auth(ctx, method, path, body, None)
+    }
+
+    fn call_auth(ctx: &ServeCtx, method: &str, path: &str, body: Value, key: Option<&str>) -> (u16, Value) {
+        let mut sink = Vec::new();
+        let mut fake_stream = FakeStream(&mut sink);
+        let r = handle(ctx, method, path, &body, key, &mut fake_stream).expect("без чата — всегда Some");
+        let v = serde_json::from_slice(&r.body).unwrap_or(json!({}));
+        (r.status, v)
+    }
+
+    /// Заглушка TcpStream: для маршрутов без чата сокет не пишется.
+    struct FakeStream<'a>(&'a mut Vec<u8>);
+    impl std::io::Write for FakeStream<'_> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn keys_create_list_revoke_plan() {
+        let ws = tmp_ws();
+        let ctx = ServeCtx {
+            vault: ws.join("vault"),
+            sessions: ws.join(".sint").join("sessions"),
+            workspace: Some(ws.clone()),
+            ..Default::default()
+        };
+        // список пустых: подписки выключены
+        let (st, v) = call(&ctx, "GET", "/keys", json!({}));
+        assert_eq!(st, 400, "нет файла ключей — подписки выключены");
+        // создать pro-ключ
+        let (st, v) = call(&ctx, "POST", "/keys", json!({"plan": "pro"}));
+        assert_eq!(st, 200, "{v}");
+        let full = v["key"].as_str().unwrap().to_string();
+        assert!(full.starts_with("sk-sint-"));
+        let bearer = format!("Bearer {full}");
+        assert_eq!(v["tokens_limit"], 1_000_000);
+        // файл появился в автопути → авторизация включена: без Bearer — 401
+        assert!(ws.join(".sint/api-keys.json").exists());
+        let (st, _) = call(&ctx, "GET", "/keys", json!({}));
+        assert_eq!(st, 401, "подписки включены — анонимам отказ");
+        // с валидным Bearer — работает
+        let (st, v) = call_auth(&ctx, "GET", "/keys", json!({}), Some(&bearer));
+        assert_eq!(st, 200);
+        assert_eq!(v["auth"], json!(true));
+        assert_eq!(v["source"], json!("auto"));
+        assert_eq!(v["keys"].as_array().unwrap().len(), 1);
+        assert!(v["keys"][0]["key"].as_str().unwrap().contains('…'), "ключ маскируется");
+        let kid = v["keys"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(kid.len(), 12, "стабильный id из blake3");
+        assert!(!kid.starts_with("sk-sin"), "id — не ключ");
+        // смена плана: лимит пересчитан, расход 0
+        // GUI управляет по id (маску шлать нельзя — она не идентифицирует)
+        let (st, v) = call_auth(&ctx, "POST", "/keys/plan", json!({"key": kid, "plan": "team"}), Some(&bearer));
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["tokens_limit"], 10_000_000);
+        // полный ключ тоже принимается (CLI-совместимость)
+        let (st, v) = call_auth(&ctx, "POST", "/keys/plan", json!({"key": full, "plan": "free"}), Some(&bearer));
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["tokens_limit"], 50_000);
+        // отозвать по id (под своим же Bearer)
+        let (st, v) = call_auth(&ctx, "DELETE", &format!("/keys?key={kid}"), json!({}), Some(&bearer));
+        assert_eq!(st, 200, "{v}");
+        // файл пуст → сервер вернулся в локальный режим, а не заперся навсегда
+        let (st, v) = call(&ctx, "GET", "/keys", json!({}));
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["auth"], json!(false));
+        assert_eq!(v["keys"].as_array().unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn keys_bad_plan_rejected() {
+        let ws = tmp_ws();
+        let ctx = ServeCtx {
+            sessions: ws.join(".sint").join("sessions"),
+            workspace: Some(ws.clone()),
+            ..Default::default()
+        };
+        let (st, v) = call(&ctx, "POST", "/keys", json!({"plan": "ultra"}));
+        assert_eq!(st, 400);
+        assert!(v["error"].as_str().unwrap().contains("free"));
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn provider_spec_and_keys_roundtrip() {
+        let ws = tmp_ws();
+        let ctx = ServeCtx {
+            sessions: ws.join(".sint").join("sessions"),
+            workspace: Some(ws.clone()),
+            ..Default::default()
+        };
+        // изначально — авто (нет ключей): mock
+        let (st, v) = call(&ctx, "GET", "/provider", json!({}));
+        assert_eq!(st, 200);
+        assert_eq!(v["effective"], json!("mock://demo"));
+        // пишем ключ: авто-спека меняется на openai
+        let (st, v) = call(
+            &ctx,
+            "POST",
+            "/provider",
+            json!({"set_keys": {"OPENAI_API_KEY": "sk-test-123"}}),
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["keys"]["openai"], json!(true));
+        assert_eq!(v["effective"], json!("openai://gpt-4o-mini"));
+        // файл keys.env записан
+        let text = std::fs::read_to_string(ws.join(".sint/keys.env")).unwrap();
+        assert!(text.contains("OPENAI_API_KEY=sk-test-123"));
+        // плохое имя переменной — 400
+        let (st, _) = call(&ctx, "POST", "/provider", json!({"set_keys": {"bad-name": "x"}}));
+        assert_eq!(st, 400);
+        // спека-override: валидная и невалидная
+        let (st, v) = call(&ctx, "POST", "/provider", json!({"spec": "anthropic://claude-sonnet-4-5"}));
+        assert_eq!(st, 200);
+        assert_eq!(v["effective"], json!("anthropic://claude-sonnet-4-5"));
+        assert!(ws.join(".sint/provider.txt").exists());
+        let (st, _) = call(&ctx, "POST", "/provider", json!({"spec": "галиматья"}));
+        assert_eq!(st, 400);
+        // очистка override: effective снова авто
+        let (st, v) = call(&ctx, "POST", "/provider", json!({"spec": ""}));
+        assert_eq!(st, 200);
+        assert_eq!(v["effective"], json!("openai://gpt-4o-mini"));
+        assert!(!ws.join(".sint/provider.txt").exists());
+        // build_factory_for видит ключ → не падает
+        assert!(build_factory_for(&ctx, None).is_ok());
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn bots_create_edit_delete_via_api() {
+        let ws = tmp_ws();
+        let ctx = ServeCtx {
+            sessions: ws.join(".sint").join("sessions"),
+            workspace: Some(ws.clone()),
+            ..Default::default()
+        };
+        let (st, v) = call(&ctx, "POST", "/bots", json!({
+            "name": "Писарь", "system": "Пиши кратко.", "max_turns": 8, "color": "#bc8cff",
+        }));
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["bot"]["name"], json!("Писарь"));
+        // апсерт по имени обновляет
+        let (st, v) = call(&ctx, "POST", "/bots", json!({"name": "Писарь", "max_turns": 16}));
+        assert_eq!(st, 200);
+        assert_eq!(v["bot"]["max_turns"], json!(16));
+        let bots = bots::load(&ws);
+        assert_eq!(bots.iter().filter(|b| b.name == "Писарь").count(), 1);
+        // пустое имя — 400
+        let (st, _) = call(&ctx, "POST", "/bots", json!({"name": "  "}));
+        assert_eq!(st, 400);
+        // удалить через query
+        let (st, _) = call(&ctx, "DELETE", "/bots?name=%D0%9F%D0%B8%D1%81%D0%B0%D1%80%D1%8C", json!({}));
+        assert_eq!(st, 200);
+        let (st, _) = call(&ctx, "DELETE", "/bots?name=%D0%9F%D0%B8%D1%81%D0%B0%D1%80%D1%8C", json!({}));
+        assert_eq!(st, 404, "повторное удаление — не найден");
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn status_features_and_workspace_gate() {
+        let ws = tmp_ws();
+        let ctx = ServeCtx {
+            sessions: ws.join(".sint").join("sessions"),
+            workspace: Some(ws.clone()),
+            ..Default::default()
+        };
+        let (_, v) = call(&ctx, "GET", "/status", json!({}));
+        assert_eq!(v["features"]["bots"], json!(true));
+        assert_eq!(v["features"]["chat"], json!(true));
+        let (_, v) = call(&ctx, "POST", "/bots", json!({"name": "x"}));
+        assert_eq!(v["ok"], json!(true));
+        // без workspace — гейт
+        let bare = ServeCtx { sessions: ws.join("s"), ..Default::default() };
+        let (_, v) = call(&bare, "GET", "/status", json!({}));
+        assert_eq!(v["features"]["bots"], json!(false));
+        let (st, v) = call(&bare, "POST", "/bots", json!({"name": "x"}));
+        assert_eq!(st, 400);
+        assert!(v["error"].as_str().unwrap().contains("--workspace"));
+        let _ = std::fs::remove_dir_all(&ws);
     }
 }

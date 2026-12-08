@@ -68,13 +68,20 @@ sint chat --provider local://qwen@http://127.0.0.1:8080/v1 --approve
 # Сервер: инспектор + GUI-чат + API v1 + подписки
 sint serve --vault demo-vault --workspace ws \
            --provider mock://demo --keys .sint/api-keys.json --addr 127.0.0.1:8787
+#   workspace теперь по умолчанию = текущий каталог: боты/чат/навыки/SXP
+#   работают из коробки; чистый инспектор — sint serve --no-workspace
 #   desktop-режим: GUI сам открывается в браузере по готовности сервера
 #   (start/open/xdg-open); --no-open — выключить автооткрытие
 #   сессии по умолчанию — ws/.sint/sessions (видны в GUI сразу);
-#   GET  /api/v1/status|sessions|skills|sxp|usage|keys
-#   POST /api/v1/chat {"task":...,"session":...}   — NDJSON-стриминг событий
+#   GET  /api/v1/status|sessions|skills|sxp|usage|keys|provider
+#   POST /api/v1/chat {"task":...,"session":...,"bot":...} — NDJSON-стриминг
 #   POST /api/v1/skills {"name","enabled"}  ·  /api/v1/sxp {"name","cmd"}
-#   ключи API: sint-ключи создаются в .sint/api-keys.json (планы free/pro/team)
+#   POST /api/v1/bots {"name","system","provider","max_turns","color"}
+#   POST /api/v1/provider {"spec","set_keys":{NAME:value}} — модель и ключи
+#        провайдера из GUI, применяются без перезапуска (.sint/keys.env, 600)
+#   POST /api/v1/keys {"plan":free|pro|team} · DELETE /api/v1/keys?key=…
+#        · POST /api/v1/keys/plan {"key","plan"} — подписки из GUI; первый
+#        созданный ключ включает Bearer-авторизацию сервера
 
 # RPC для IDE/скриптов: NDJSON over stdio
 echo '{"op":"chat","task":"создай hello.py"}' | sint rpc --mock --workspace ws
@@ -86,10 +93,12 @@ sint skills list|enable|disable|doctor|prune
 sint pkg add ./my-pack          # или git-URL
 sint pkg list
 
-# GUI v4.2: бесконечный холст — окна/сессии/боты (панорама фоном,
+# GUI v4.3: бесконечный холст — окна/сессии/боты (панорама фоном,
 # Ctrl+колесо — зум к курсору 0.15–4x, мини-карта, ⤢ показать всё)
 # Ctrl+K — переключатель окон, F1 — справка по хоткеям, Enter — отправка в чате,
 # ■ — прервать стриминг, ⧉ — скопировать ответ
+# ⚙ Настройки (Alt+P): провайдер и ключи модели, выдача/отзыв ключей
+#   подписок, смена тарифа — всё без правки файлов руками
 sint serve --vault demo-vault --workspace ./ws --provider mock://demo
 #  → http://127.0.0.1:8787: чаты в окнах на холсте, боты-профили, сессии
 
@@ -110,7 +119,7 @@ sint demo --vault demo-vault
 [SXP.md](SXP.md) — протокол внешних инструментов vs MCP;
 [BREV.md](BREV.md) — сверка семантики BREV с референсом и два профиля языка.
 
-## ⬇ Скачать v1.2.0
+## ⬇ Скачать v1.3.0
 
 Готовые бинарники — в [**Releases**](https://github.com/kostyk348/sint-os/releases/latest):
 каждый тег `v*` собирается GitHub Actions (release-профиль, LTO thin) на четырёх раннерах.

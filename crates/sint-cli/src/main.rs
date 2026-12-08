@@ -7,7 +7,9 @@
 //! sint status --vault vault
 //! sint verify --vault vault --run r-xxxx
 //! sint dump   --vault vault --run r-xxxx --n 3
-//! sint serve  --vault vault --addr 127.0.0.1:8787   # desktop-режим:
+//! sint serve  --vault vault --addr 127.0.0.1:8787   # workspace = текущий
+//!                                                   # каталог: боты/чат/ключи
+//!                                                   # работают из коробки,
 //!                                                   # GUI сам откроется в браузере
 //! ```
 
@@ -92,9 +94,14 @@ enum Cmd {
         /// Каталог JSONL-сессий агента (по умолчанию <workspace>/.sint/sessions).
         #[arg(long)]
         sessions: Option<PathBuf>,
-        /// Workspace для живого чата (без него — только инспектор).
-        #[arg(long)]
+        /// Workspace для живого чата (по умолчанию — текущий каталог;
+        /// боты/навыки/SXP/ключи живут в <workspace>/.sint).
+        #[arg(long, default_value = ".")]
         workspace: Option<PathBuf>,
+        /// Только инспектор прогонов: без workspace боты/чат/навыки/SXP
+        /// и настройка провайдера из GUI выключены.
+        #[arg(long)]
+        no_workspace: bool,
         /// Спека провайдера для чата.
         #[arg(long)]
         provider: Option<String>,
@@ -238,7 +245,7 @@ fn main() {
         Cmd::Status { vault } => cmd_status(&vault),
         Cmd::Verify { vault, run } => cmd_verify(&vault, &run),
         Cmd::Dump { vault, run, n } => cmd_dump(&vault, &run, n),
-        Cmd::Serve { vault, sessions, workspace, provider, mock, keys, addr, no_open } => cmd_serve(&vault, sessions, workspace, provider, mock, keys, &addr, no_open),
+        Cmd::Serve { vault, sessions, workspace, provider, mock, keys, addr, no_open, no_workspace } => cmd_serve(&vault, sessions, if no_workspace { None } else { workspace }, provider, mock, keys, &addr, no_open),
         Cmd::Architect { goal } => {
             println!("{}", sint_actors::architect_template(&goal));
             0
