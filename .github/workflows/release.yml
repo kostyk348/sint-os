@@ -40,7 +40,7 @@ jobs:
       - name: Сборка release (sint + sxp-demo)
         run: cargo build --release --locked --target ${{ matrix.target }} -p sint-cli -p sint-sxp
       - name: Упаковка (Windows)
-        if: matrix.archive == 'zip'
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $v = "${{ github.ref_name }}"
@@ -52,8 +52,19 @@ jobs:
           Compress-Archive -Path "$dir" -DestinationPath "$dir.zip"
           $f = "$dir.zip"
           (Get-FileHash $f -Algorithm SHA256).Hash.ToLower() + "  $f" | Out-File -NoNewline "$f.sha256" -Encoding ascii
-      - name: Упаковка (Linux / macOS)
-        if: matrix.archive == 'tar'
+      - name: Упаковка (macOS, zip)
+        if: runner.os == 'macOS'
+        run: |
+          V="${{ github.ref_name }}"
+          DIR="sint-$V-${{ matrix.target }}"
+          mkdir -p "$DIR"
+          cp "target/${{ matrix.target }}/release/sint" "$DIR/"
+          cp "target/${{ matrix.target }}/release/sxp-demo" "$DIR/"
+          cp README.md "$DIR/"
+          zip -qr "$DIR.zip" "$DIR"
+          shasum -a 256 "$DIR.zip" > "$DIR.zip.sha256"
+      - name: Упаковка (Linux, tar.gz)
+        if: runner.os == 'Linux'
         run: |
           V="${{ github.ref_name }}"
           DIR="sint-$V-${{ matrix.target }}"
