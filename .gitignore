@@ -6,3 +6,7 @@ Cargo.lock.bak
 
 # workspace-артефакты: сессии, ключи (keys.env), навыки
 .sint/
+
+# Tauri desktop
+src-tauri/target/
+src-tauri/gen/

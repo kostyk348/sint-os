@@ -125,6 +125,22 @@ sint demo --vault demo-vault
 В архиве: `sint` (CLI + GUI-сервер), `sxp-demo` (демо SXP-серверы), README; рядом — файл `.sha256`.
 Кросс-платформенная сборка проверяется CI (`build-smoke`: Windows/Linux/macOS) на каждый пуш.
 
+### 🖥 Desktop-приложение (Tauri)
+
+На том же теге в Release лежат нативные приложения с иконкой и окном —
+внутри тот же локальный сервер `sint-webui` + GUI v4.2, без внешнего браузера:
+
+| Платформа | Артефакт |
+|---|---|
+| **Windows** x64 | `SINT-OS_*_x64-setup.exe` (NSIS) / `SINT-OS_*_x64_en-US.msi` |
+| **macOS** Apple Silicon | `SINT-OS_*_aarch64.dmg` |
+| **Linux** x64 | `SINT-OS_*_amd64.deb` / `sint-os_*_amd64.AppImage` |
+
+Desktop-бинарник принимает те же флаги, что `sint serve`:
+`SINT-OS --workspace ./ws --provider mock://demo` (порт по умолчанию — первый
+свободный; адрес виден в логе запуска). Браузерный вариант остаётся:
+`sint serve --workspace ./ws` сам открывает GUI в браузере.
+
 ## Архитектура (15 крейтов)
 
 | Крейт | Слой | Содержимое |

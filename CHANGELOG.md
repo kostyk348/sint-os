@@ -5,6 +5,18 @@
 
 ## [1.2.0] — 2026-12-08
 
+### Добавлено — Desktop-приложение (Tauri)
+- `src-tauri/`: нативное окно поверх локального сервера `sint-webui` —
+  сервер поднимается в процессе приложения на первом свободном порту,
+  вебвью открывает GUI v4.2 без внешнего браузера; IPC не нужен,
+  GUI работает по HTTP.
+- Флаги как у `sint serve`: `--vault/--workspace/--provider/--mock/
+  --sessions/--addr`; в release-сборке консоль скрыта.
+- Workflow `desktop.yml` (тег `v*` + ручной запуск): Windows `.msi`/NSIS,
+  macOS `.dmg`/`.app`, Linux `.deb`/`.AppImage` — через `tauri-action`;
+  каталог `src-tauri` исключён из корневого workspace, чтобы CLI-CI
+  не тянул webkit2gtk.
+
 ### Добавлено — desktop-режим
 - `sint serve` сам открывает GUI в системном браузере, как только сервер
   начинает принимать соединения (Windows `start` / macOS `open` / Linux
