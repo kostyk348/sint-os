@@ -2,6 +2,7 @@
 //! навыки, SXP) и полноценный программный API — чат со стримингом, ключи,
 //! тарифные планы, журнал расхода. См. api.rs.
 
+pub mod bots;
 pub mod api;
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
@@ -390,6 +391,42 @@ mod tests {
             let body = text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
             (status, body)
         };
+        let delete_req = |path: &str| -> (u16, String) {
+            let mut s = TcpStream::connect(addr).unwrap();
+            let req = format!("DELETE {path} HTTP/1.1\r\nHost: x\r\n\r\n");
+            s.write_all(req.as_bytes()).unwrap();
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            let text = String::from_utf8_lossy(&buf).into_owned();
+            let status: u16 = text
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|c| c.parse().ok())
+                .unwrap_or(0);
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+            (status, body)
+        };
+        // post_raw возвращает тело НДJSON-стрима целиком
+        let post_raw = |path: &str, payload: &str| -> (u16, String) {
+            let mut s = TcpStream::connect(addr).unwrap();
+            let req = format!(
+                "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
+                payload.len()
+            );
+            s.write_all(req.as_bytes()).unwrap();
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            let text = String::from_utf8_lossy(&buf).into_owned();
+            let status: u16 = text
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|c| c.parse().ok())
+                .unwrap_or(0);
+            let body = text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+            (status, body)
+        };
         let post = |path: &str, payload: &str| -> (u16, String) {
             let mut s = TcpStream::connect(addr).unwrap();
             let req = format!(
@@ -444,6 +481,51 @@ mod tests {
 
         let (st, _) = post("/api/v1/chat", r#"{"task":"создай и исполни hello скрипт"}"#);
         assert_eq!(st, 200, "чат mock-провайдером должен отвечать 200");
+
+        // ━━ боты: засев → список → upsert → чат с ботом → удаление ━━
+        let (st, body) = get("/api/v1/bots");
+        assert_eq!(st, 200);
+        assert!(body.contains("Разработчик"), "засев дефолтов: {body}");
+
+        let (st, _) = post(
+            "/api/v1/bots",
+            r##"{"name":"Бета","system":"Ты бот-ревизор.","color":"#3fb950","max_turns":8}"##,
+        );
+        assert_eq!(st, 200, "создание бота");
+        let (st, body) = get("/api/v1/bots");
+        assert!(body.contains("Бета"), "{body}");
+
+        // чат с ботом: mock-провайдер, профиль применён
+        let (st, body) = post_raw("/api/v1/chat", r#"{"task":"проверь файлы","bot":"Бета"}"#);
+        assert_eq!(st, 200, "чат с ботом должен стримить");
+        assert!(body.contains("\"bot\":\"Бета\""), "бот в финале: {body}");
+
+        // чат с несуществующим ботом → 404
+        let (st, body) = post("/api/v1/chat", r#"{"task":"x","bot":"Несуществующий"}"#);
+        assert_eq!(st, 404, "{body}");
+
+        let (st, body) = get("/api/v1/status");
+        assert!(body.contains("\"version\""), "версия в статусе: {body}");
+
+        let (st, body) = delete_req("/api/v1/bots?name=%D0%91%D0%B5%D1%82%D0%B0");
+        assert_eq!(st, 200, "удаление бота: {body}");
+        let (st, _) = get("/api/v1/bots");
+        assert_eq!(st, 200);
+
+        // ━━ сессии: список и удаление ━━
+        let (st, body) = get("/api/v1/sessions");
+        assert_eq!(st, 200);
+        let sid: String = body
+            .split("\"id\":\"")
+            .nth(1)
+            .map(|x| x.split('"').next().unwrap_or("").to_string())
+            .unwrap_or_default();
+        if !sid.is_empty() {
+            let (st, body) = delete_req(&format!("/api/v1/sessions?id={sid}"));
+            assert_eq!(st, 200, "удаление сессии: {body}");
+        }
+        let (st, _) = delete_req("/api/v1/sessions?id=..%2Fevil");
+        assert_eq!(st, 400, "path traversal отклонён");
 
         let (st, body) = get("/api/v1/usage");
         assert_eq!(st, 200);

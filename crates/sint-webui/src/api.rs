@@ -15,6 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
+use crate::bots::{self, Bot};
 use sint_agent::{Agent, AgentConfig, AgentEvent, ProviderFactory};
 use sint_llm::{KeyStore, Provider};
 use sint_skills::{load_dir as skills_load, set_enabled as skill_set_enabled, Router as SkillsRouter};
@@ -149,8 +150,15 @@ impl Ledger {
 // ━━━━━━━━━━ фабрика провайдеров ━━━━━━━━━━
 
 pub fn build_factory(ctx: &ServeCtx) -> Result<ProviderFactory, String> {
+    build_factory_for(ctx, None)
+}
+
+/// Фабрика провайдера: спецификация бота переопределяет серверную.
+pub fn build_factory_for(ctx: &ServeCtx, bot_spec: Option<&str>) -> Result<ProviderFactory, String> {
     let ks = KeyStore { path: ctx.keystore.clone() };
-    let spec = if let Some(spec) = &ctx.provider_spec {
+    let spec = if let Some(spec) = bot_spec {
+        spec.to_string()
+    } else if let Some(spec) = &ctx.provider_spec {
         spec.clone()
     } else if ctx.keystore.is_some() {
         // Нет явной спеки: используем первый доступный облачный провайдер.
@@ -210,7 +218,7 @@ pub fn handle(
     let query_param = |key: &str| -> Option<String> {
         query.split('&').find_map(|kv| {
             let (k, v) = kv.split_once('=')?;
-            (k == key).then(|| v.to_string())
+            (k == key).then(|| percent_decode(v))
         })
     };
 
@@ -229,10 +237,62 @@ pub fn handle(
     match (method, path.trim_start_matches("/api/v1")) {
         ("GET", "/status") => Some(ok(json!({
             "proto": "sint-api/v1",
+            "version": env!("CARGO_PKG_VERSION"),
             "workspace": ctx.workspace.as_ref().map(|w| w.display().to_string()),
             "provider": ctx.provider_spec,
             "auth": keys.is_some(),
+            "bots": ctx.workspace.as_ref().map(|w| bots::load(w).len()).unwrap_or(0),
         }))),
+
+        // ━━ боты: профили агентов ━━
+        ("GET", "/bots") => {
+            let Some(ws) = ctx.workspace.clone() else {
+                return Some(err(400, "боты выключены: нужен --workspace"));
+            };
+            let list = bots::load(&ws);
+            Some(ok(json!({
+                "bots": list.iter().map(|b| b.to_json()).collect::<Vec<_>>(),
+            })))
+        }
+        ("POST", "/bots") => {
+            let Some(ws) = ctx.workspace.clone() else {
+                return Some(err(400, "боты выключены: нужен --workspace"));
+            };
+            let name = body["name"].as_str().unwrap_or_default().trim().to_string();
+            if name.is_empty() || name.len() > 48 {
+                return Some(err(400, "нужно непустое name (до 48 символов)"));
+            }
+            let b = Bot {
+                name: name.clone(),
+                system: body["system"].as_str().unwrap_or_default().to_string(),
+                provider: body["provider"].as_str().filter(|s| !s.is_empty()).map(str::to_string),
+                skills: body["skills"].as_array().map(|a| {
+                    a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()
+                }).unwrap_or_default(),
+                max_turns: body["max_turns"].as_u64().unwrap_or(24).clamp(1, 96) as u32,
+                budget_tokens: body["budget_tokens"].as_u64().unwrap_or(0),
+                color: body["color"].as_str()
+                    .filter(|c| c.starts_with('#') && c.len() == 7)
+                    .unwrap_or("#58a6ff")
+                    .to_string(),
+                created: now(),
+            };
+            if let Err(e) = bots::upsert(&ws, b.clone()) {
+                return Some(err(500, &e));
+            }
+            Some(ok(json!({"ok": true, "bot": b.to_json()})))
+        }
+        ("DELETE", "/bots") => {
+            let Some(ws) = ctx.workspace.clone() else {
+                return Some(err(400, "боты выключены"));
+            };
+            let name = query_param("name").unwrap_or_default();
+            match bots::delete(&ws, &name) {
+                Ok(true) => Some(ok(json!({"ok": true, "deleted": name}))),
+                Ok(false) => Some(err(404, "бот не найден")),
+                Err(e) => Some(err(500, &e)),
+            }
+        }
 
         // ━━ чат со стримингом ━━
         ("POST", "/chat") => {
@@ -259,11 +319,35 @@ pub fn handle(
             if task.is_empty() {
                 return Some(err(400, "нужно поле task"));
             }
-            let factory = match build_factory(ctx) {
+            // Профиль бота: системный промпт, провайдер, навыки, лимиты.
+            let bot = body["bot"]
+                .as_str()
+                .filter(|n| !n.is_empty())
+                .and_then(|name| bots::find(&ws, name));
+            if body["bot"].as_str().filter(|n| !n.is_empty()).is_some() && bot.is_none() {
+                return Some(err(404, "бот не найден — создайте его в панели «Боты»"));
+            }
+            let factory = match build_factory_for(ctx, bot.as_ref().and_then(|b| b.provider.as_deref())) {
                 Ok(f) => f,
                 Err(e) => return Some(err(400, &e)),
             };
             let mut cfg = AgentConfig::new(ws);
+            if let Some(b) = &bot {
+                if !b.system.trim().is_empty() {
+                    cfg.system = b.system.clone();
+                }
+                cfg.max_turns = b.max_turns;
+                // Allowlist навыков: временный каталог-«вид» не создаём —
+                // фильтр через отключение не делаем; вместо этого бот получает
+                // промпт-ограничение и список разрешённых навыков.
+                if !b.skills.is_empty() {
+                    cfg.system = format!(
+                        "{}\n\nРазрешённые навыки: {}.",
+                        cfg.system,
+                        b.skills.join(", ")
+                    );
+                }
+            }
             let session_id = body["session"].as_str().map(str::to_string);
             let agent = match &session_id {
                 Some(id) => Agent::resume(cfg.clone(), factory, sint_agent::standard_registry(), None, id),
@@ -311,9 +395,14 @@ pub fn handle(
                         &ctx.sessions.parent().unwrap_or(Path::new(".")),
                         &json!({"ts": now(), "key": auth_key.as_ref().map(|k| mask(&k.key)).unwrap_or_else(|| "local".into()), "endpoint": "chat", "tokens": delta, "ok": o.done}),
                     );
+                    let budget_hit = bot.as_ref().map_or(false, |b| {
+                        b.budget_tokens > 0 && o.tokens > b.budget_tokens
+                    });
                     let _ = writeln!(stream, "{}", json!({
                         "t": "final", "done": o.done, "session": o.session_id,
                         "turns": o.turns, "tokens": o.tokens, "skill": o.skill,
+                        "bot": bot.as_ref().map(|b| b.name.clone()),
+                        "budget_hit": budget_hit,
                         "final": o.final_text,
                         "oracle": o.oracle.as_ref().map(|x| json!({"pass": x.pass})),
                     }));
@@ -330,6 +419,24 @@ pub fn handle(
 
         // ━━ сессии ━━
         ("GET", "/sessions") => Some(ok(json!({"sessions": sint_agent::list_sessions(&ctx.sessions)}))),
+        ("GET", "/sessions/get") => {
+            let id = query_param("id").unwrap_or_default();
+            match sint_agent::read_session(&ctx.sessions, &id) {
+                Some(evs) => Some(ok(json!({"events": evs}))),
+                None => Some(err(404, "сессия не найдена")),
+            }
+        }
+        ("DELETE", "/sessions") => {
+            let id = query_param("id").unwrap_or_default();
+            // защита от path traversal: только имя файла без пути
+            if id.is_empty() || id.contains('/') || id.contains("..") {
+                return Some(err(400, "плохой id сессии"));
+            }
+            match std::fs::remove_file(ctx.sessions.join(format!("{id}.jsonl"))) {
+                Ok(()) => Some(ok(json!({"ok": true, "deleted": id}))),
+                Err(_) => Some(err(404, "сессия не найдена")),
+            }
+        }
 
         // ━━ навыки ━━
         ("GET", "/skills") => {
@@ -434,6 +541,39 @@ pub fn handle(
         }
         _ => Some(err(404, "нет такого маршрута /api/v1")),
     }
+}
+
+/// Минимальный percent-decode для query-параметров (UTF-8, без зависимостей).
+fn percent_decode(v: &str) -> String {
+    let bytes = v.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                if i + 2 < bytes.len() {
+                    let hi = (bytes[i + 1] as char).to_digit(16);
+                    let lo = (bytes[i + 2] as char).to_digit(16);
+                    if let (Some(h), Some(l)) = (hi, lo) {
+                        out.push(((h << 4) | l) as u8);
+                        i += 3;
+                        continue;
+                    }
+                }
+                out.push(b'%');
+                i += 1;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn consume(ctx: &ServeCtx, key: &str, delta: u64) {

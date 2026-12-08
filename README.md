@@ -6,16 +6,21 @@
 навыков** и **SXP — свой протокол внешних инструментов вместо MCP** (0 токенов
 в idle) — поверх иммутабельного `.eml`-хранилища (mime-os).
 
-## Скриншоты
+## Скриншоты — GUI v4 (v1.0)
 
-![Живой чат с агентом: навык pytest-fix активирован роутером (инъекция 35 ток.), whitelist-гейт, стриминг tool-вызовов](docs/screenshots/02-chat-streaming.png)
-![Прогоны: .eml-инспектор с BLAKE3-цепочкой SPEC→DRAFT→ORACLE_CHECK→HOMEO_RESET](docs/screenshots/01-runs-inspector.png)
-![Навыки: библиотека + живая проверка роутера](docs/screenshots/03-skills.png)
-![SXP-серверы: fingerprint-кеш, компактные манифесты](docs/screenshots/04-sxp.png)
-![Сессии агента: JSONL-события с навыками и субагентами](docs/screenshots/06-sessions.png)
+![Рабочий стол GUI v4: мозаика окон — сессии, чат с ботом, боты-карточки](docs/screenshots/v10-desktop.png)
+![Мульти-чат каскадом: каждое окно — свой бот (чип «Ревизор» зелёный) и своя сессия](docs/screenshots/v10-multichat.png)
+![Шесть окон одновременно: сессии, чат, боты, JSONL-просмотр сессии, расход, прогоны, SXP](docs/screenshots/v10-six-windows.png)
+![Чат с ботом «Разработчик»: навык авто-создан SkillFactory из успешной задачи](docs/screenshots/v10-chat-bot.png)
+![Форма бота: роль/провайдер/навыки/лимиты/цвет](docs/screenshots/v10-bot-form.png)
+![События сессии: JSONL-цепочка с checkpoint](docs/screenshots/v10-session-view.png)
 ![Терминал: BREV-clause — факториал, пайплайн, E-CAP и E-FUEL](docs/screenshots/07-brev-clause.png)
 ![Терминал: exec + skills list — авто-создание навыка из успешной задачи](docs/screenshots/08-cli-agent.png)
 ![Терминал: пакеты, RPC, API v1 (чат/навык/ledger)](docs/screenshots/09-ecosystem.png)
+
+Страница GUI — один самодостаточный HTML (~62 КБ), ванильный JS без
+фреймворков: ~1 МБ JS-кучи после полного диалога, кольцевой буфер лога на
+500 узлов, drag на pointer-events с rAF-батчингом, ни одного polling-цикла.
 
 ## Матрица фич vs Pi / Hermes (v0.3)
 
@@ -44,7 +49,7 @@
 
 ```bash
 cargo build --release -p sint-cli -p sint-sxp
-cargo test --workspace          # 162+ теста, включая E2E бинарником, API и BREV-программами
+cargo test --workspace          # 152 теста: E2E бинарником, API, BREV-программы, GUI-сервер
 
 # Логин и статус провайдеров (ключи в .sint/keys.env, права 600)
 sint login --provider openai --key sk-...
@@ -73,6 +78,13 @@ sint skills list|enable|disable|doctor|prune
 # Пакеты экосистемы (навыки + контракты + SXP-серверы)
 sint pkg add ./my-pack          # или git-URL
 sint pkg list
+
+# GUI v4: оконный рабочий стол — окна/сессии/боты (мульти-чат)
+sint serve --vault demo-vault --workspace ./ws --provider mock://demo
+#  → http://127.0.0.1:8787: чаты в окнах, боты-профили, сессии, навыки, SXP, расход
+
+# Боты из CLI
+sint bots list && sint bots add Ревизор --system "проверяешь код" --color "#3fb950"
 
 # BREV-clause: детерминированные проверки без LLM (референс kostyk348/brev)
 sint brev run examples/factorial.brev          # 6! = 720

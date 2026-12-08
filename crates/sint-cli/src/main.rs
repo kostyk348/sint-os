@@ -189,6 +189,11 @@ enum Cmd {
         #[arg(long, default_value = ".")]
         workspace: PathBuf,
     },
+    /// Боты: профили агентов (список/создание/удаление).
+    Bots {
+        #[command(subcommand)]
+        op: BotsOp,
+    },
     /// BREV-clause: выполнить .brev программу (клаузы, budgets, caps).
     Brev {
         /// run — выполнить; check — только разбор.
@@ -248,6 +253,7 @@ fn main() {
         Cmd::Pkg { op } => cmd_pkg(op),
         Cmd::Login { provider, key, workspace } => cmd_login(&provider, key.as_deref(), &workspace),
         Cmd::Providers { workspace } => cmd_providers(&workspace),
+        Cmd::Bots { op } => cmd_bots(op),
         Cmd::Brev { op } => cmd_brev(op),
         Cmd::Rpc { provider, mock, workspace } => cmd_rpc(provider, mock, &workspace),
         Cmd::Exec {
@@ -511,7 +517,7 @@ fn cmd_serve(
         keys_file: keys,
     };
     println!(
-        "SINT-OS сервер: http://{addr} — инспектор + API v1 ({}{}). Ctrl+C для выхода",
+        "SINT-OS GUI v4: http://{addr} — окна/сессии/боты + API v1 ({}{}). Ctrl+C для выхода",
         if ctx.workspace.is_some() { "чат/навыки/SXP" } else { "только инспектор" },
         if ctx.keys_file.is_some() { ", авторизация Bearer" } else { ", без авторизации" }
     );
@@ -1409,6 +1415,113 @@ fn cmd_brev(op: BrevOp) -> i32 {
                 Ok(items) => {
                     println!("ok: {} элементов", items.len());
                     0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+    }
+}
+
+
+// ━━━━━━━━━━━━━━━━ боты (CLI поверх .sint/bots.json) ━━━━━━━━━━━━━━━━
+
+#[derive(clap::Subcommand)]
+enum BotsOp {
+    /// Список ботов workspace.
+    List {
+        /// Каталог workspace (.sint/bots.json).
+        #[arg(long, default_value = ".")]
+        workspace: PathBuf,
+    },
+    /// Создать/обновить бота.
+    Add {
+        name: String,
+        /// Системный промпт (роль).
+        #[arg(long, default_value = "")]
+        system: String,
+        /// Провайдер-override (openai://… / anthropic://… / local://… / mock://demo).
+        #[arg(long, default_value = "")]
+        provider: String,
+        /// Разрешённые навыки через запятую (пусто — все).
+        #[arg(long, default_value = "")]
+        skills: String,
+        /// Лимит ходов.
+        #[arg(long, default_value_t = 24)]
+        max_turns: u32,
+        /// Бюджет токенов (0 — без лимита).
+        #[arg(long, default_value_t = 0)]
+        budget_tokens: u64,
+        /// Цвет чипа (hex).
+        #[arg(long, default_value = "#58a6ff")]
+        color: String,
+        #[arg(long, default_value = ".")]
+        workspace: PathBuf,
+    },
+    /// Удалить бота.
+    Rm {
+        name: String,
+        #[arg(long, default_value = ".")]
+        workspace: PathBuf,
+    },
+}
+
+fn cmd_bots(op: BotsOp) -> i32 {
+    match op {
+        BotsOp::List { workspace } => {
+            let bots = sint_webui::bots::load(&workspace);
+            if bots.is_empty() {
+                println!("ботов нет");
+            }
+            for b in bots {
+                println!(
+                    "{:<16} цвет {} ходов≤{} {}{} — {}",
+                    b.name,
+                    b.color,
+                    b.max_turns,
+                    b.provider.clone().unwrap_or_else(|| "серверный провайдер".into()),
+                    if b.budget_tokens > 0 { format!(" ≤{} ток.", b.budget_tokens) } else { String::new() },
+                    b.system.chars().take(60).collect::<String>()
+                );
+            }
+            0
+        }
+        BotsOp::Add { name, system, provider, skills, max_turns, budget_tokens, color, workspace } => {
+            let bot = sint_webui::bots::Bot {
+                name,
+                system,
+                provider: (!provider.is_empty()).then_some(provider),
+                skills: skills.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
+                max_turns,
+                budget_tokens,
+                color,
+                created: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs(),
+            };
+            match sint_webui::bots::upsert(&workspace, bot) {
+                Ok(()) => {
+                    println!("бот сохранён: {} ({} .sint/bots.json)", "ok", ".sint");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+        BotsOp::Rm { name, workspace } => {
+            match sint_webui::bots::delete(&workspace, &name) {
+                Ok(true) => {
+                    println!("удалён: {name}");
+                    0
+                }
+                Ok(false) => {
+                    eprintln!("бот не найден: {name}");
+                    1
                 }
                 Err(e) => {
                     eprintln!("{e}");
