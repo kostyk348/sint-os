@@ -1,0 +1,15 @@
+[package]
+name = "sint-webui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "SINT-OS Inspector: локальный веб-инспектор .eml-ваулта (headless-first GUI)"
+
+[dependencies]
+sint-agent.workspace = true
+sint-eml.workspace = true
+sint-llm.workspace = true
+sint-skills.workspace = true
+sint-sxp.workspace = true
+serde_json.workspace = true

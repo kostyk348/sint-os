@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SINT-OS Inspector</title>
+<style>
+:root{
+  --bg:#0e1116; --card:#161b24; --card2:#1c2330; --line:#2a3242;
+  --text:#dbe2ee; --muted:#7d8798; --accent:#4da0bc; --ok:#4fbf7b; --err:#d16a63; --warn:#d8b04f;
+  --chip:#223040;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 "Segoe UI",system-ui,sans-serif}
+header{padding:14px clamp(12px,3vw,28px);border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+header h1{font-size:17px;margin:0;font-weight:600}
+header .sub{color:var(--muted);font-size:12px}
+#api-key{background:var(--card2);border:1px solid var(--line);color:var(--text);border-radius:6px;padding:5px 8px;font-size:12px;min-width:200px}
+#tabs{display:flex;flex-wrap:wrap;gap:6px;padding:10px clamp(12px,3vw,28px);border-bottom:1px solid var(--line)}
+#tabs button{background:var(--card);color:var(--muted);border:1px solid var(--line);border-radius:7px;padding:6px 13px;cursor:pointer;font-size:13px}
+#tabs button.active{color:var(--text);border-color:var(--accent);background:var(--chip)}
+main{padding:clamp(12px,3vw,24px)}
+.tab-pane{display:none}.tab-pane.active{display:block}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:12px}
+.card h3{margin:0 0 8px;font-size:14px;color:var(--accent)}
+.kv{color:var(--muted);font-size:12.5px;white-space:pre-wrap;word-break:break-word}
+pre{background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:10px;overflow-x:auto;font-size:12px;max-width:100%}
+.empty{color:var(--muted);padding:24px;text-align:center}
+.row{display:grid;grid-template-columns:1fr 2fr;gap:14px}
+@media(max-width:860px){.row{grid-template-columns:1fr}}
+.list{max-height:70vh;overflow:auto}
+.item{padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:8px;cursor:pointer;font-size:13px}
+.item:hover{border-color:var(--accent)}
+.item b{color:var(--text)}
+.badge{display:inline-block;background:var(--chip);border-radius:5px;padding:1px 7px;font-size:11px;color:var(--accent);margin-left:6px}
+.ok{color:var(--ok)}.err{color:var(--err)}.warn{color:var(--warn)}
+#chatlog{height:46vh;overflow-y:auto;padding:10px;background:var(--card2);border:1px solid var(--line);border-radius:8px;margin-bottom:10px;font-size:13px}
+#chatlog .u{color:var(--warn)}
+#chatlog .a{color:var(--text);white-space:pre-wrap}
+#chatlog .tool{color:var(--muted);font-size:12px;white-space:pre-wrap}
+#chatlog .skill{color:var(--ok);font-size:12px}
+.chatbar{display:flex;gap:8px}
+.chatbar textarea{flex:1;background:var(--card2);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:9px;font:inherit;resize:vertical;min-height:44px}
+.chatbar button{background:var(--accent);color:#06131a;border:0;border-radius:8px;padding:0 18px;cursor:pointer;font-weight:600}
+.toggle{background:var(--card2);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:3px 10px;cursor:pointer;font-size:12px}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+th{color:var(--muted);font-weight:600}
+.tblwrap{overflow-x:auto}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>SINT-OS Inspector</h1><div class="sub" id="meta">…</div></div>
+  <div style="margin-left:auto"><input id="api-key" type="password" placeholder="API-ключ (если включена авторизация)" title="Bearer-ключ; хранится только в этом браузере"></div>
+</header>
+<nav id="tabs">
+  <button data-tab="runs" class="active">Прогоны</button>
+  <button data-tab="chat">Чат</button>
+  <button data-tab="sessions">Сессии агента</button>
+  <button data-tab="skills">Навыки</button>
+  <button data-tab="sxp">SXP-серверы</button>
+  <button data-tab="usage">Расход</button>
+  <button data-tab="graph">Граф .eml</button>
+  <button data-tab="metrics">Метрики</button>
+  <button data-tab="raw">Raw .eml</button>
+</nav>
+<main>
+  <div id="pane-runs" class="tab-pane active"><div class="row">
+    <div id="runs-list" class="list"></div>
+    <div id="pane-run"><div class="empty">Выберите прогон слева</div></div>
+  </div></div>
+  <div id="pane-chat" class="tab-pane">
+    <div class="card">
+      <h3>Живой чат с агентом</h3>
+      <div class="kv">Стриминг через /api/v1/chat · инструменты исполняются реально · навыки активируются роутером. Сессия подхватывается автоматически для продолжения диалога.</div>
+      <div id="chatlog"><div class="empty">задайте задачу агенту…</div></div>
+      <div class="chatbar">
+        <textarea id="chat-input" placeholder="Задача для агента… (Ctrl+Enter — отправить)"></textarea>
+        <button id="chat-send">▶</button>
+      </div>
+      <div class="kv" id="chat-session"></div>
+    </div>
+  </div>
+  <div id="pane-sessions" class="tab-pane"><div class="empty">загрузка…</div></div>
+  <div id="pane-skills" class="tab-pane">
+    <div class="card"><h3>Библиотека навыков</h3>
+      <div class="kv">Idle = 0 токенов: инъекция только при совпадении триггеров. Проверка роутера: <input id="router-probe" placeholder="пробная фраза…" style="background:var(--card2);border:1px solid var(--line);color:var(--text);border-radius:6px;padding:4px 8px"> <button class="toggle" onclick="probeRouter()">проверить</button> <span id="router-result"></span></div>
+      <div class="tblwrap" id="skills-table"></div>
+      <div id="skills-issues" class="kv"></div>
+    </div>
+  </div>
+  <div id="pane-sxp" class="tab-pane"><div class="card"><h3>SXP-серверы</h3>
+    <div class="kv">Свой протокол вместо MCP: fingerprint-кеш, ленивые схемы, 0 токенов в idle. Включить: POST /api/v1/sxp {"name","cmd"}.</div>
+    <div id="sxp-list"></div>
+  </div></div>
+  <div id="pane-usage" class="tab-pane"><div class="card"><h3>Расход токенов (ledger)</h3><div class="tblwrap" id="usage-table"></div></div></div>
+  <div id="pane-graph" class="tab-pane"><div class="empty">Выберите прогон на вкладке «Прогоны»</div></div>
+  <div id="pane-metrics" class="tab-pane"><div class="empty">Выберите прогон на вкладке «Прогоны»</div></div>
+  <div id="pane-raw" class="tab-pane"><div class="empty">Выберите прогон на вкладке «Прогоны»</div></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function authHeaders(extra={}) {
+  const k = $("api-key").value.trim();
+  return k ? {Authorization: "Bearer " + k, ...extra} : {...extra};
+}
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#tabs button').forEach(x => x.classList.remove('active'));
+  document.querySelectorAll('.tab-pane').forEach(x => x.classList.remove('active'));
+  b.classList.add('active');
+  $('pane-' + b.dataset.tab).classList.add('active');
+  if (b.dataset.tab === 'sessions') loadSessions();
+  if (b.dataset.tab === 'skills') loadSkills();
+  if (b.dataset.tab === 'sxp') loadSxp();
+  if (b.dataset.tab === 'usage') loadUsage();
+});
+fetch('/api/meta').then(r=>r.json()).then(d=>{
+  $('meta').textContent = `ваулт: ${d.vault} · v${d.version}`;
+}).catch(()=>{ $('meta').textContent = 'мета недоступна'; });
+
+async function loadRuns(){
+  try{
+    const d = await (await fetch('/api/runs')).json();
+    const runs = d.runs || [];
+    if (!runs.length) { $('runs-list').innerHTML = '<div class="empty">прогонов нет — запустите <code>sint demo</code></div>'; return; }
+    $('runs-list').innerHTML = runs.map(r=>`
+      <div class="item" onclick="openRun('${esc(r.run_id)}')">
+        <b>${esc(r.run_id)}</b><span class="badge">${esc(r.contract_id)}</span>
+        <div class="kv">${esc(r.state)} · сообщений ${r.messages} · оракулов ${r.oracle_checks} · принято ${r.accepted}</div>
+      </div>`).join('');
+  }catch(e){ $('runs-list').innerHTML = '<div class="empty">API недоступен</div>'; }
+}
+async function openRun(id){
+  const d = await (await fetch(`/api/run/${encodeURIComponent(id)}/messages`)).json();
+  const msgs = d.messages || [];
+  $('pane-run').innerHTML = msgs.map(m=>`
+    <div class="card"><h3>${m.n}. ${esc(m.state)} <span class="badge">${esc(m.message_id)}</span></h3>
+      <div class="kv">hash: ${esc((m.state_hash||'').slice(0,16))} ← ${esc((m.prev_hash||'').slice(0,16))}</div>
+      ${m.parts.map(p=>`<div class="kv"><b>${esc(p.ct)}</b> (${p.size} B)<pre>${esc(p.preview)}</pre></div>`).join('')}
+    </div>`).join('') || '<div class="empty">нет сообщений</div>';
+  $('pane-graph').innerHTML = msgs.map(m=>`
+    <div class="card"><h3>${esc(m.state)} <span class="badge">#${m.n}</span></h3>
+      <div class="kv">${esc(m.message_id)}<br>← ${esc(m.prev_hash)}</div></div>`).join('');
+  const tokens = msgs.map(m=>m.metrics?.tokens).filter(x=>x>0);
+  const maxT = Math.max(...tokens, 1);
+  $('pane-metrics').innerHTML = `<div class="card"><h3>Токены по сообщениям</h3>
+    ${msgs.map(m=>m.metrics?.tokens?`<div class="kv">#${m.n} ${esc(m.state)}: ${m.metrics.tokens} ток.<div style="background:var(--accent);height:8px;border-radius:4px;width:${m.metrics.tokens/maxT*100}%"></div></div>`:'').join('')||'<div class="empty">метрик нет</div>'}</div>`;
+  loadRaw(id, 1);
+}
+async function loadRaw(id, n){
+  const t = await (await fetch(`/api/run/${encodeURIComponent(id)}/raw/${n}`)).text();
+  $('pane-raw').innerHTML = `<div class="card"><h3>Raw .eml · сообщение ${n}</h3><pre>${esc(t)}</pre></div>`;
+}
+loadRuns();
+
+async function loadSessions(){
+  try{
+    const d = await (await fetch('/api/sessions')).json();
+    const list = d.sessions || [];
+    if (!list.length) { $('pane-sessions').innerHTML = '<div class="empty">сессий нет — запустите <code>sint exec --mock …</code></div>'; return; }
+    $('pane-sessions').innerHTML = list.map(ss=>`
+      <div class="card"><h3>${esc(ss.id)} · ${esc(ss.provider)}:${esc(ss.model)}</h3>
+        <div class="kv">ходов: ${ss.turns} · токенов: ${ss.tokens} · сообщений: ${ss.messages} · итог: ${ss.done?'done':'не завершена'}</div>
+        <div id="ev-${esc(ss.id)}"><a href="#" onclick="loadSession('${esc(ss.id)}');return false;">показать события</a></div>
+      </div>`).join('');
+  }catch(e){ $('pane-sessions').innerHTML = '<div class="empty">API недоступен</div>'; }
+}
+async function loadSession(id){
+  const d = await (await fetch(`/api/session/${encodeURIComponent(id)}`)).json();
+  const evs = d.events || [];
+  const fmt = (s,n)=>String(s??'').slice(0,n);
+  $('ev-'+id).innerHTML = `<pre>${evs.map(e=>{
+    if (e.t==='msg') { const m=e.message||{}; const tc=(m.tool_calls||[]).map(c=>`[${c.name}]`).join(' '); return `<b>${esc(m.role)}</b> ${esc(fmt(m.content,300))} ${esc(tc)}`; }
+    if (e.t==='tool') return `<b>tool ${esc(e.call?.name)}</b> ok=${e.result?.ok} → ${esc(fmt(e.result?.output,200))}`;
+    if (e.t==='skill'||e.t==='skill_created') return `<span class="ok">skill ${esc(e.name)}</span>`;
+    if (e.t==='subagent') return `<span class="warn">subagent → ${esc(fmt(e.final,120))}</span>`;
+    if (e.t==='compress') return `<span class="warn">история сжата (${e.from}→${e.to})</span>`;
+    if (e.t==='undo') return `<span class="warn">undo → ${e.to}</span>`;
+    if (e.t==='oracle') return `<b>oracle</b> ${e.pass?'<span class="ok">PASS</span>':'<span class="err">FAIL</span>'}`;
+    if (e.t==='final') return `<b>final</b> done=${e.done} · ходов ${e.turns} · токенов ${e.tokens}`;
+    return '';
+  }).filter(Boolean).join('\n')}</pre>`;
+}
+
+async function loadSkills(){
+  try{
+    const d = await (await fetch('/api/v1/skills')).json();
+    const list = d.skills || [];
+    $('skills-table').innerHTML = list.length ? `<table><tr><th>навык</th><th>триггеры</th><th>статистика</th><th></th></tr>
+      ${list.map(s=>`<tr><td><b>${esc(s.name)}</b> v${s.version}${s.enabled?'':' <span class="warn">выкл</span>'}<div class="kv">${esc(s.description)}</div></td>
+      <td class="kv">${esc((s.triggers||[]).join(', '))}</td>
+      <td class="kv">применений ${s.uses} · успех ${s.ok} · провал ${s.fail}</td>
+      <td><button class="toggle" onclick="toggleSkill('${esc(s.name)}',${!s.enabled})">${s.enabled?'выключить':'включить'}</button></td></tr>`).join('')}</table>`
+      : '<div class="empty">навыков нет — агент создаст первый автоматически из успешной задачи</div>';
+    $('skills-issues').textContent = (d.issues||[]).length ? 'Замечания: ' + d.issues.join(' · ') : '';
+  }catch(e){ $('skills-table').innerHTML = '<div class="empty">навыки недоступны (нужен serve с --workspace)</div>'; }
+}
+async function toggleSkill(name, enabled){
+  await fetch('/api/v1/skills', {method:'POST', headers:authHeaders({'Content-Type':'application/json'}), body:JSON.stringify({name, enabled})});
+  loadSkills();
+}
+async function probeRouter(){
+  const p = $('router-probe').value.trim();
+  if (!p) return;
+  const d = await (await fetch(`/api/v1/skills/router?prompt=${encodeURIComponent(p)}`)).json();
+  $('router-result').innerHTML = d.matched
+    ? `<span class="ok">матч: ${esc(d.name)} (хиты ${d.hits}) → инъекция ${d.injected_tokens} ток.</span>`
+    : '<span class="kv">совпадений нет → инъекция 0 токенов</span>';
+}
+async function loadSxp(){
+  try{
+    const d = await (await fetch('/api/v1/sxp')).json();
+    const en = d.enabled || [];
+    const sv = d.servers || [];
+    $('sxp-list').innerHTML = (sv.length? sv.map(s=>`<div class="card"><h3>${esc(s.name)}</h3>
+      <div class="kv">fingerprint ${esc((s.fingerprint||'').slice(0,12))}… · схем в кеше: ${s.cached_schemas}</div>
+      <pre>${esc((s.tools||[]).map(t=>`${t.name} — ${t.summary}`).join('\n')||'нет инструментов')}</pre></div>`).join('') : '<div class="empty">серверов нет</div>')
+      + `<div class="kv">активные: ${en.length? en.map(x=>esc(x.name)).join(', ') : 'никакие (idle — 0 токенов)'}</div>`;
+  }catch(e){ $('sxp-list').innerHTML = '<div class="empty">SXP недоступен</div>'; }
+}
+async function loadUsage(){
+  try{
+    const d = await (await fetch('/api/v1/usage')).json();
+    const rows = d.entries || [];
+    $('usage-table').innerHTML = rows.length ? `<table><tr><th>ключ</th><th>запросов</th><th>токенов</th></tr>
+      ${rows.map(e=>`<tr><td>${esc(e.key)}</td><td>${e.requests}</td><td>${e.tokens}</td></tr>`).join('')}</table>`
+      : '<div class="empty">расхода пока нет</div>';
+  }catch(e){ $('usage-table').innerHTML = '<div class="empty">недоступно</div>'; }
+}
+
+// ━━ живой чат ━━
+let chatSession = null;
+function chatAppend(cls, html){
+  const log = $('chatlog');
+  log.insertAdjacentHTML('beforeend', html);
+  log.scrollTop = log.scrollHeight;
+  return log.lastElementChild;
+}
+async function sendChat(){
+  const input = $('chat-input');
+  const task = input.value.trim();
+  if (!task) return;
+  input.value = '';
+  const log = $('chatlog');
+  if (log.querySelector('.empty')) log.innerHTML = '';
+  chatAppend('u', `<div class="u">› ${esc(task)}</div>`);
+  const streamEl = chatAppend('a', '<div class="a"></div>');
+  const body = {task};
+  if (chatSession) body.session = chatSession;
+  let resp;
+  try{
+    resp = await fetch('/api/v1/chat', {method:'POST', headers:authHeaders({'Content-Type':'application/json'}), body: JSON.stringify(body)});
+  }catch(e){ streamEl.innerHTML = '<span class="err">сервер недоступен</span>'; return; }
+  if (resp.status !== 200){
+    const err = await resp.json().catch(()=>({error:'ошибка'}));
+    streamEl.innerHTML = `<span class="err">${esc(err.error||resp.status)}</span>`;
+    return;
+  }
+  const reader = resp.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  let current = streamEl;
+  while (true){
+    const {done, value} = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, {stream:true});
+    const lines = buf.split('\n');
+    buf = lines.pop();
+    for (const line of lines){
+      if (!line.trim()) continue;
+      let e; try { e = JSON.parse(line); } catch { continue; }
+      if (e.t==='delta') current.textContent += e.text;
+      else if (e.t==='turn'){ current = chatAppend('a', `<div class="tool">── ход ${e.n} ──</div><div class="a"></div>`).nextElementSibling || chatAppend('a','<div class="a"></div>'); }
+      else if (e.t==='tool_call') chatAppend('tool', `<div class="tool">[tool] ${esc(e.name)} ${esc((e.arguments||'').slice(0,140))}</div>`);
+      else if (e.t==='tool_result') chatAppend('tool', `<div class="tool">[tool] ${esc(e.name)} → ${e.ok?'ok':'err'}: ${esc((e.output||'').slice(0,160))}</div>`);
+      else if (e.t==='skill') chatAppend('skill', `<div class="skill">навык ${esc(e.name)} активирован (инъекция ${e.injected_tokens} ток.)</div>`);
+      else if (e.t==='assistant_final') chatAppend('a', `<div class="a">${esc(e.text)}</div>`);
+      else if (e.t==='final'){
+        chatSession = e.session;
+        $('chat-session').textContent = `сессия: ${e.session} · ходов ${e.turns} · токенов ${e.tokens}${e.skill?' · навык: '+e.skill:''}${e.oracle?' · ORACLE '+(e.oracle.pass?'PASS':'FAIL'):''}`;
+        chatAppend('tool', `<div class="tool">итог: done=${e.done}</div>`);
+      }
+      else if (e.t==='error') chatAppend('err', `<div class="err">${esc(e.error)}</div>`);
+    }
+  }
+}
+$('chat-send').onclick = sendChat;
+$('chat-input').addEventListener('keydown', e=>{
+  if (e.key==='Enter' && (e.ctrlKey||e.metaKey)) { e.preventDefault(); sendChat(); }
+});
+</script>
+</body>
+</html>

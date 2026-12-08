@@ -1,0 +1,30 @@
+[package]
+name = "sint-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "sint: CLI SINT-OS — chat/exec/sessions/run/demo/status/verify/dump/serve/architect"
+
+[[bin]]
+name = "sint"
+path = "src/main.rs"
+
+[dependencies]
+sint-actors.workspace = true
+sint-agent.workspace = true
+sint-llm.workspace = true
+sint-tools.workspace = true
+sint-skills.workspace = true
+sint-sxp.workspace = true
+sint-brev.workspace = true
+sint-contracts.workspace = true
+sint-eml.workspace = true
+sint-engine.workspace = true
+sint-webui.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

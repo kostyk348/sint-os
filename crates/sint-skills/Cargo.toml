@@ -1,0 +1,13 @@
+[package]
+name = "sint-skills"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Система навыков SINT-OS: BREV-манифесты, детерминированный роутер (0 токенов в idle), авто-создание, самоулучшение"
+
+[dependencies]
+sint-brev.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
