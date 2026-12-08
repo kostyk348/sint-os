@@ -3,6 +3,7 @@
 //! тарифные планы, журнал расхода. См. api.rs.
 
 pub mod bots;
+pub mod connections;
 pub mod api;
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
