@@ -35,11 +35,22 @@
 * { box-sizing: border-box; margin: 0; }
 html, body { height: 100%; overflow: hidden; }
 body { background: var(--bg); color: var(--fg); font: 13px/1.45 var(--font); }
-body::before { /* лёгкая сетка фона рабочего стола */
-  content: ""; position: fixed; inset: 0; pointer-events: none; opacity: .35;
+#desk::before { /* сетка бесконечного холста: масштаб/смещение из VIEW */
+  content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .35;
   background-image: radial-gradient(var(--border) 1px, transparent 1px);
-  background-size: 26px 26px;
+  background-size: calc(26px * var(--zoom, 1)) calc(26px * var(--zoom, 1));
+  background-position: var(--panx, 0px) var(--pany, 0px);
 }
+#desk.far-out::before { opacity: .12; }
+#desk { cursor: grab; }
+#desk.panning { cursor: grabbing; user-select: none; }
+#world { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
+#minimap { position: fixed; right: 12px; bottom: calc(var(--dock-h) + 12px); z-index: 6000;
+  background: color-mix(in srgb, var(--surface) 90%, transparent); backdrop-filter: blur(8px);
+  border: 1px solid var(--border); border-radius: 10px; padding: 4px; box-shadow: var(--shadow-1);
+  user-select: none; cursor: crosshair; }
+#minimap canvas { display: block; }
+@media (max-width: 640px) { #minimap { display: none; } }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 6px; border: 2px solid transparent; background-clip: content-box; }
 ::-webkit-scrollbar-track { background: transparent; }
@@ -289,10 +300,16 @@ button { cursor: pointer; }
     <button class="btn" id="btn-new-bot" title="Новый бот">＋ Бот</button>
     <button class="btn icon" id="btn-arrange" title="Разложить окна каскадом">▦</button>
     <button class="btn icon" id="btn-tiles" title="Замостить окна">▦▦</button>
+    <div class="sep"></div>
+    <button class="btn icon" id="btn-zoom-out" title="Отдалить (Ctrl+колесо — зум к курсору)">−</button>
+    <button class="btn" id="btn-zoom-reset" title="Сбросить масштаб"><span id="zoom-label">100%</span></button>
+    <button class="btn icon" id="btn-zoom-in" title="Приблизить">＋</button>
+    <button class="btn icon" id="btn-fit" title="Показать всё">⤢</button>
   </div>
 </header>
-<div id="desk"></div>
+<div id="desk"><div id="world"></div></div>
 <div id="dock"></div>
+<div id="minimap" title="Мини-карта: клик/протяжка — перейти"><canvas id="minimap-canvas" width="200" height="132"></canvas></div>
 <div id="toasts"></div>
 <noscript><div style="padding:40px">Нужен JavaScript — GUI построен на локальной ванильной логике.</div></noscript>
 
@@ -336,6 +353,59 @@ function toast(text, kind) {
 
 /* ━━━━━━━━━━━ окно ━━━━━━━━━━━ */
 const desk = $('#desk');
+const world = $('#world');
+
+/* ━━ бесконечный холст: screen = world·z + (x,y); кламп координат ±2^53 ━━
+   (практический i64-диапазон: f64 точно представляет целые до 2^53) ━━ */
+const WORLD_LIMIT = 2 ** 53;
+const clamp64 = v => Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, v));
+const VIEW = { x: 0, y: 0, z: 1 };
+const Z_MIN = 0.15, Z_MAX = 4;
+
+function viewportWorldRect() {
+  return { x: -VIEW.x / VIEW.z, y: -VIEW.y / VIEW.z,
+           w: desk.clientWidth / VIEW.z, h: desk.clientHeight / VIEW.z };
+}
+function applyView() {
+  VIEW.x = clamp64(VIEW.x); VIEW.y = clamp64(VIEW.y);
+  VIEW.z = Math.max(Z_MIN, Math.min(Z_MAX, VIEW.z));
+  world.style.transform = `translate(${VIEW.x}px, ${VIEW.y}px) scale(${VIEW.z})`;
+  desk.style.setProperty('--zoom', VIEW.z);
+  desk.style.setProperty('--panx', VIEW.x + 'px');
+  desk.style.setProperty('--pany', VIEW.y + 'px');
+  desk.classList.toggle('far-out', VIEW.z < 0.35);
+  for (const w of WM.wins.values()) if (w.state.max) applyGeom(w);
+  const zl = $('#zoom-label'); if (zl) zl.textContent = Math.round(VIEW.z * 100) + '%';
+  drawMinimap();
+  WM.saveLayout();
+}
+function zoomAt(sx, sy, factor) {
+  const mx = (sx - VIEW.x) / VIEW.z, my = (sy - VIEW.y) / VIEW.z;
+  VIEW.z = VIEW.z * factor;
+  VIEW.x = sx - mx * VIEW.z; VIEW.y = sy - my * VIEW.z;
+  applyView();
+}
+function centerOn(w) {
+  VIEW.x = desk.clientWidth / 2 - (w.state.x + w.state.w / 2) * VIEW.z;
+  VIEW.y = desk.clientHeight / 2 - (w.state.y + w.state.h / 2) * VIEW.z;
+  applyView();
+}
+function fitAll() {
+  const wins = [...WM.wins.values()].filter(w => !w.state.min);
+  if (!wins.length) { VIEW.x = 0; VIEW.y = 0; VIEW.z = 1; applyView(); return; }
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const w of wins) {
+    minX = Math.min(minX, w.state.x); minY = Math.min(minY, w.state.y);
+    maxX = Math.max(maxX, w.state.x + w.state.w); maxY = Math.max(maxY, w.state.y + w.state.h);
+  }
+  const pad = 80, bw = maxX - minX + pad * 2, bh = maxY - minY + pad * 2;
+  VIEW.z = Math.max(Z_MIN, Math.min(Z_MAX,
+    Math.min(desk.clientWidth / bw, desk.clientHeight / bh)));
+  VIEW.x = desk.clientWidth / 2 - (minX + (maxX - minX) / 2) * VIEW.z;
+  VIEW.y = desk.clientHeight / 2 - (minY + (maxY - minY) / 2) * VIEW.z;
+  applyView();
+}
+
 const WM = {
   wins: new Map(),          // id → {id, el, state, onShown}
   z: 30,
@@ -358,6 +428,7 @@ const WM = {
         const s = w.state;
         data[id] = { x: s.x, y: s.y, w: s.w, h: s.h, min: s.min, max: s.max };
       }
+      data.__view = { x: VIEW.x, y: VIEW.y, z: VIEW.z };
       try { localStorage.setItem(WM.layoutKey, JSON.stringify(data)); } catch {}
     }, 400);
   },
@@ -374,13 +445,17 @@ const WM = {
 function createWindow(opts) {
   const id = opts.id || ('w' + (++WM.seq));
   const old = WM.wins.get(id);
-  if (old) { focusWin(old); if (opts.singleFocus) return old; }
-  const r = WM.desktopRect();
-  const cascade = WM.wins.size * 26;
+  if (old) { focusWin(old); return old; } // окно уже есть — фокус, не дубль
+  // спаун в мировых координатах: центр видового экрана + каскад
+  const vp = viewportWorldRect();
+  const cascade = WM.wins.size * 30;
+  const W0 = opts.w || 680, H0 = opts.h || 460;
   const state = {
-    x: opts.x ?? Math.min(r.x + 40 + cascade, Math.max(r.x, r.x + r.w - (opts.w || 680))),
-    y: opts.y ?? Math.min(r.y + 24 + cascade, Math.max(r.y, r.y + r.h - (opts.h || 460))),
-    w: opts.w || 680, h: opts.h || 460, min: false, max: false,
+    x: opts.x ?? Math.max(vp.x + 8,
+        Math.min(vp.x + vp.w / 2 - W0 / 2 + cascade, vp.x + vp.w - W0 - 8)),
+    y: opts.y ?? Math.max(vp.y + 8,
+        Math.min(vp.y + vp.h / 2 - H0 / 2 + cascade, vp.y + vp.h - H0 - 8)),
+    w: W0, h: H0, min: false, max: false,
   };
   WM.restore(id, state);
 
@@ -406,7 +481,7 @@ function createWindow(opts) {
   win.append(head, body);
   if (foot) win.append(foot);
   ['rz-e','rz-w','rz-n','rz-s','rz-se','rz-sw'].forEach(c => win.append(el('div', 'rz ' + c)));
-  desk.appendChild(win);
+  world.appendChild(win);
 
   const w = { id, el: win, state, onShown: opts.onShown, onClose: opts.onClose, dock: null };
   WM.wins.set(id, w);
@@ -437,7 +512,11 @@ function createWindow(opts) {
 
 function applyGeom(w) {
   const s = w.state, e = w.el;
-  if (s.max) { e.style.cssText = `left:0;top:0;width:100%;height:100%;z-index:${++WM.z};`; e.classList.add('maximized'); }
+  if (s.max) { // «развернутое» покрывает видовой экран в мировых координатах
+    const vp = viewportWorldRect();
+    e.style.cssText = `left:${vp.x}px;top:${vp.y}px;width:${vp.w}px;height:${vp.h}px;z-index:${++WM.z};`;
+    e.classList.add('maximized');
+  }
   else { e.style.cssText = `left:${s.x}px;top:${s.y}px;width:${s.w}px;height:${s.h}px;z-index:${++WM.z};`; e.classList.remove('maximized'); }
   e.style.display = s.min ? 'none' : 'flex';
   const btn = w.dock;
@@ -451,6 +530,13 @@ function focusWin(w) {
   if (w.state.min) { w.state.min = false; applyGeom(w); }
   $$('.dock-btn', $('#dock')).forEach(b => b.classList.remove('active'));
   if (w.dock) w.dock.classList.add('active');
+  // холст: окно далеко за кадром — привезти в вид
+  if (!w.state.max) {
+    const vp = viewportWorldRect(), st = w.state;
+    const outside = st.x + st.w < vp.x + 40 || st.x > vp.x + vp.w - 40 ||
+                    st.y + st.h < vp.y + 40 || st.y > vp.y + vp.h - 40;
+    if (outside) centerOn(w);
+  }
 }
 
 function closeWin(w) {
@@ -491,13 +577,12 @@ function dragHandler(w, handle) {
     w.el.classList.add('dragging');
     handle.setPointerCapture(e.pointerId);
     const move = ev => {
-      nx = ox + ev.clientX - sx; ny = oy + ev.clientY - sy;
+      nx = ox + (ev.clientX - sx) / VIEW.z; ny = oy + (ev.clientY - sy) / VIEW.z;
       if (!raf) raf = requestAnimationFrame(() => {
         raf = 0;
-        const r = WM.desktopRect();
-        w.state.x = Math.max(r.x - w.state.w + 120, Math.min(nx, r.x + r.w - 60));
-        w.state.y = Math.max(r.y, Math.min(ny, r.y + r.h - 30));
+        w.state.x = clamp64(nx); w.state.y = clamp64(ny);
         w.el.style.left = w.state.x + 'px'; w.el.style.top = w.state.y + 'px';
+        drawMinimap();
       });
     };
     const up = () => {
@@ -523,7 +608,7 @@ function resizeHandler(w, handle) {
     handle.setPointerCapture(e.pointerId);
     const MINW = 340, MINH = 240;
     const move = ev => {
-      const dx = ev.clientX - sx, dy = ev.clientY - sy;
+      const dx = (ev.clientX - sx) / VIEW.z, dy = (ev.clientY - sy) / VIEW.z;
       requestAnimationFrame(() => {
         if (dir.includes('e')) w.state.w = Math.max(MINW, o.w + dx);
         if (dir.includes('s')) w.state.h = Math.max(MINH, o.h + dy);
@@ -545,7 +630,7 @@ function resizeHandler(w, handle) {
 
 /* каскад / мозаика */
 function arrangeCascade() {
-  const r = WM.desktopRect();
+  const r = viewportWorldRect();
   let i = 0;
   for (const w of WM.wins.values()) {
     w.state.max = false; w.state.min = false;
@@ -558,7 +643,7 @@ function arrangeCascade() {
 function arrangeTiles() {
   const list = [...WM.wins.values()].filter(w => !w.state.min);
   const n = list.length; if (!n) return;
-  const r = WM.desktopRect();
+  const r = viewportWorldRect();
   const cols = Math.ceil(Math.sqrt(n)), rows = Math.ceil(n / cols);
   const cw = Math.floor(r.w / cols), ch = Math.floor(r.h / rows);
   list.forEach((w, i) => {
@@ -569,6 +654,95 @@ function arrangeTiles() {
     applyGeom(w);
   });
   WM.saveLayout();
+}
+
+/* ━━ ввод холста: панорама фоном/средней кнопкой, колесо (Ctrl=зум к курсору) ━━ */
+function initCanvasInput() {
+  desk.addEventListener('pointerdown', e => {
+    if (e.target.closest('.win') || e.target.closest('#minimap')) return;
+    if (e.button !== 0 && e.button !== 1) return;
+    const sx = e.clientX, sy = e.clientY, ox = VIEW.x, oy = VIEW.y;
+    desk.classList.add('panning');
+    desk.setPointerCapture(e.pointerId);
+    let raf = 0, nx, ny;
+    const move = ev => {
+      nx = ox + ev.clientX - sx; ny = oy + ev.clientY - sy;
+      if (!raf) raf = requestAnimationFrame(() => { raf = 0; VIEW.x = nx; VIEW.y = ny; applyView(); });
+    };
+    const up = () => {
+      desk.removeEventListener('pointermove', move);
+      desk.removeEventListener('pointerup', up);
+      desk.classList.remove('panning');
+    };
+    desk.addEventListener('pointermove', move);
+    desk.addEventListener('pointerup', up);
+  });
+  desk.addEventListener('wheel', e => {
+    e.preventDefault();
+    if (e.ctrlKey || e.metaKey) {
+      zoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.12 : 1 / 1.12);
+    } else {
+      VIEW.x -= (e.shiftKey ? e.deltaY : e.deltaX);
+      VIEW.y -= (e.shiftKey ? 0 : e.deltaY);
+      applyView();
+    }
+  }, { passive: false });
+
+  /* мини-карта: клик/протяжка — перейти */
+  const mm = $('#minimap');
+  if (mm) {
+    let jumping = false;
+    const jump = ev => {
+      if (!mmState) return;
+      const r = mm.getBoundingClientRect();
+      const wx = mmState.minX + (ev.clientX - r.left - 4 - mmState.ox) / mmState.scale;
+      const wy = mmState.minY + (ev.clientY - r.top - 4 - mmState.oy) / mmState.scale;
+      VIEW.x = desk.clientWidth / 2 - wx * VIEW.z;
+      VIEW.y = desk.clientHeight / 2 - wy * VIEW.z;
+      applyView();
+    };
+    mm.addEventListener('pointerdown', e => { jumping = true; mm.setPointerCapture(e.pointerId); jump(e); });
+    mm.addEventListener('pointermove', e => { if (jumping) jump(e); });
+    mm.addEventListener('pointerup', () => { jumping = false; });
+  }
+}
+
+/* ━━ мини-карта: один <canvas>, перерисовка rAF-батчами ━━ */
+let mmState = null, mmRaf = 0;
+function drawMinimap() {
+  if (mmRaf) return;
+  mmRaf = requestAnimationFrame(() => { mmRaf = 0; renderMinimap(); });
+}
+function renderMinimap() {
+  const cv = $('#minimap-canvas');
+  if (!cv) return;
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  const vp = viewportWorldRect();
+  let minX = vp.x, minY = vp.y, maxX = vp.x + vp.w, maxY = vp.y + vp.h;
+  for (const w of WM.wins.values()) {
+    if (w.state.min) continue;
+    minX = Math.min(minX, w.state.x); minY = Math.min(minY, w.state.y);
+    maxX = Math.max(maxX, w.state.x + w.state.w); maxY = Math.max(maxY, w.state.y + w.state.h);
+  }
+  const pad = 60;
+  minX -= pad; minY -= pad; maxX += pad; maxY += pad;
+  const scale = Math.min((W - 8) / (maxX - minX), (H - 8) / (maxY - minY));
+  const ox = (W - (maxX - minX) * scale) / 2, oy = (H - (maxY - minY) * scale) / 2;
+  mmState = { minX, minY, scale, ox, oy };
+  const toX = x => ox + (x - minX) * scale, toY = y => oy + (y - minY) * scale;
+  for (const w of WM.wins.values()) {
+    if (w.state.min) continue;
+    ctx.fillStyle = w.el.classList.contains('focused') ? 'rgba(88,166,255,.75)' : 'rgba(139,148,158,.4)';
+    const x = toX(w.state.x), y = toY(w.state.y);
+    const rw = Math.max(3, w.state.w * scale), rh = Math.max(3, w.state.h * scale);
+    if (ctx.roundRect) { ctx.beginPath(); ctx.roundRect(x, y, rw, rh, 2); ctx.fill(); }
+    else ctx.fillRect(x, y, rw, rh);
+  }
+  ctx.strokeStyle = '#58a6ff';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(toX(vp.x), toY(vp.y), vp.w * scale, vp.h * scale);
 }
 </script>
 
@@ -1254,9 +1428,20 @@ async function init() {
   $('#btn-new-bot').addEventListener('click', () => { const w = openBotsWindow(); botForm(w, null); });
   $('#btn-arrange').addEventListener('click', arrangeCascade);
   $('#btn-tiles').addEventListener('click', arrangeTiles);
+  $('#btn-zoom-in').addEventListener('click', () => zoomAt(desk.clientWidth / 2, desk.clientHeight / 2, 1.25));
+  $('#btn-zoom-out').addEventListener('click', () => zoomAt(desk.clientWidth / 2, desk.clientHeight / 2, 1 / 1.25));
+  $('#btn-zoom-reset').addEventListener('click', () => { VIEW.z = 1; applyView(); });
+  $('#btn-fit').addEventListener('click', fitAll);
+
+  /* холст: восстановить сохранённый вид и включить ввод */
+  try {
+    const v = JSON.parse(localStorage.getItem('sint-wm-v4') || '{}').__view;
+    if (v && isFinite(v.x) && isFinite(v.z) && v.z > 0) { VIEW.x = v.x; VIEW.y = v.y; VIEW.z = v.z; }
+  } catch {}
+  initCanvasInput();
+  applyView();
 
   /* первый запуск: открываем сессии и чат */
-  const r = WM.desktopRect();
   if (!WM.wins.size) {
     openSessionsWindow();
     openChat({});
@@ -1270,6 +1455,7 @@ async function init() {
       if (w.state.y > rr.y + rr.h) w.state.y = rr.y + rr.h - 240;
       if (!w.state.min) applyGeom(w);
     }
+    drawMinimap();
   });
 }
 document.addEventListener('DOMContentLoaded', init);
