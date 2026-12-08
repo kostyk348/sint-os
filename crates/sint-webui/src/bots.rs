@@ -127,7 +127,7 @@ pub fn load(workspace: &Path) -> Vec<Bot> {
         }
     }
     let bots = seed_defaults();
-    save(workspace, &bots);
+    let _ = save(workspace, &bots); // лучший вариант — молча
     bots
 }
 

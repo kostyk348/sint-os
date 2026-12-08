@@ -4,6 +4,8 @@
 use std::io::{BufRead, Write as _};
 use std::process::exit;
 
+// Манифест-образец для отладки клиентов SXP (используется тестами вручную).
+#[allow(dead_code)]
 const MANIFEST: &str = r#"{"ok":true,"tools":[
  {"name":"calc","summary":"арифметика: a op b (+-*)","hash":"c0"},
  {"name":"when","summary":"дата-время сервера","hash":"d1"},

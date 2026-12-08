@@ -14,10 +14,10 @@ use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
 use serde_json::json;
-use sint_actors::{build_worker_by_ref, LlmConfig, LlmWorker, Role, ScriptedMutator, Worker};
-use sint_contracts::{parse as parse_contract, WorkerRef};
+use sint_actors::{build_worker_by_ref, LlmConfig, Role, ScriptedMutator, Worker};
+use sint_contracts::parse as parse_contract;
 use sint_engine::{Engine, RunOptions, RunVerdict, Workers};
-use sint_eml::{SintState, Vault};
+use sint_eml::Vault;
 
 #[derive(Parser)]
 #[command(
@@ -88,9 +88,9 @@ enum Cmd {
     Serve {
         #[arg(long, default_value = "vault")]
         vault: PathBuf,
-        /// Каталог JSONL-сессий агента.
-        #[arg(long, default_value = ".sint/sessions")]
-        sessions: PathBuf,
+        /// Каталог JSONL-сессий агента (по умолчанию <workspace>/.sint/sessions).
+        #[arg(long)]
+        sessions: Option<PathBuf>,
         /// Workspace для живого чата (без него — только инспектор).
         #[arg(long)]
         workspace: Option<PathBuf>,
@@ -234,7 +234,7 @@ fn main() {
         Cmd::Status { vault } => cmd_status(&vault),
         Cmd::Verify { vault, run } => cmd_verify(&vault, &run),
         Cmd::Dump { vault, run, n } => cmd_dump(&vault, &run, n),
-        Cmd::Serve { vault, sessions, workspace, provider, mock, keys, addr } => cmd_serve(&vault, &sessions, workspace, provider, mock, keys, &addr),
+        Cmd::Serve { vault, sessions, workspace, provider, mock, keys, addr } => cmd_serve(&vault, sessions, workspace, provider, mock, keys, &addr),
         Cmd::Architect { goal } => {
             println!("{}", sint_actors::architect_template(&goal));
             0
@@ -493,7 +493,7 @@ fn cmd_dump(vault: &PathBuf, run: &str, n: usize) -> i32 {
 
 fn cmd_serve(
     vault: &PathBuf,
-    sessions: &PathBuf,
+    sessions: Option<PathBuf>,
     workspace: Option<PathBuf>,
     provider: Option<String>,
     mock: bool,
@@ -504,13 +504,22 @@ fn cmd_serve(
         eprintln!("не удалось создать ваулт: {e}");
         return 2;
     }
-    let _ = std::fs::create_dir_all(sessions);
+    // Сессии по умолчанию живут рядом с workspace — иначе чат пишет в
+    // <workspace>/.sint/sessions, а GET /sessions читал cwd и GUI «Сессии»
+    // всегда была пустой. Явный --sessions по-прежнему приоритетен.
+    let sessions = sessions.unwrap_or_else(|| {
+        workspace
+            .as_ref()
+            .map(|w| w.join(".sint").join("sessions"))
+            .unwrap_or_else(|| PathBuf::from(".sint/sessions"))
+    });
+    let _ = std::fs::create_dir_all(&sessions);
     let keystore = workspace
         .as_ref()
         .map(|w| w.join(".sint").join("keys.env"));
     let ctx = sint_webui::api::ServeCtx {
         vault: vault.clone(),
-        sessions: sessions.clone(),
+        sessions,
         workspace: workspace.clone(),
         provider_spec: if mock { Some("mock://demo".into()) } else { provider },
         keystore,
@@ -1141,7 +1150,7 @@ fn cmd_pkg(op: PkgOp) -> i32 {
                 }
             }
             // SXP-серверы
-            if let Some(body_node) = sint_brev::section(body, "server") {
+            if let Some(_body_node) = sint_brev::section(body, "server") {
                 // (server (name "x") (cmd "…")) может быть несколько — берём все
                 // через повторный разбор манифеста
                 let src = std::fs::read_to_string(pkg_dir.join("manifest.brev")).unwrap_or_default();

@@ -43,3 +43,21 @@ jobs:
           components: clippy
       - name: Clippy (некритично на 0.x)
         run: cargo clippy --workspace --all-targets -- -A warnings
+
+  # Сборка CLI на всех трёх ОС на каждый PR/пуш — релизные цели не застаивают.
+  build-smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: smoke-${{ matrix.os }}
+      - name: Сборка sint + sxp-demo
+        run: cargo build --locked -p sint-cli -p sint-sxp
+      - name: "Smoke: детерминированная BREV-клауза"
+        run: cargo run -p sint-cli --quiet -- brev run examples/factorial.brev

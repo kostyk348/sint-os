@@ -1,7 +1,7 @@
 //! Провайдер OpenAI-совместимого Chat Completions API (включая локальные
 //! серверы llama.cpp / ollama / OpenRouter / dso-ai-runtime).
 
-use super::{sse_data, ChatRequest, ChatResponse, CurlTransport, LlmError, Message, Provider, Role, StreamDelta, ToolCall, ToolDef, Usage};
+use super::{sse_data, ChatRequest, ChatResponse, CurlTransport, LlmError, Provider, Role, StreamDelta, ToolCall, ToolDef, Usage};
 use serde_json::{json, Value};
 
 pub struct OpenAiProvider {
@@ -362,6 +362,7 @@ impl OpenAiStreamAcc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Message;
 
     #[test]
     fn request_shape_with_tools() {

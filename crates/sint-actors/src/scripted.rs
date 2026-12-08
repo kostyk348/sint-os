@@ -10,8 +10,7 @@
 //! Для произвольных задач используйте LLM-воркеры (`api://…`); этот воркер —
 //! эталон для тестов и демо экономии шагов.
 
-use super::{ActorError, ActorOutput, GenRequest, HistoryItem, Role, Worker};
-use sint_brev::Node;
+use super::{ActorError, ActorOutput, GenRequest, Worker};
 
 pub struct ScriptedMutator {
     counter: u64,
@@ -121,6 +120,8 @@ fn escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{HistoryItem, Role};
+    use sint_brev::Node;
     use sint_contracts;
 
     fn demo_contract() -> sint_contracts::Contract {
