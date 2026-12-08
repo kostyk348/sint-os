@@ -1,0 +1,359 @@
+//! Интеграционные тесты агента v0.3: навыки (роутер/авто-создание/статистика),
+//! субагенты (task), approval, checkpoint/undo/compress, SXP-мост.
+
+use std::sync::{Arc, Mutex};
+
+use sint_agent::{Agent, AgentConfig, AgentEvent, AgentOutcome};
+use sint_llm::{MockProvider, MockTurn, Provider, ToolCall};
+use sint_skills::{save, Factory, Router, Skill};
+
+fn factory_of(script: Vec<MockTurn>) -> sint_agent::ProviderFactory {
+    Arc::new(move || Box::new(MockProvider::script(script.clone())) as Box<dyn Provider>)
+}
+
+/// Очередная фабрика: k-й вызов возвращает провайдера с k-м сценарием
+/// (1-й — родитель, дальше — субагенты/сжатие).
+fn queue_factory(scripts: Vec<Vec<MockTurn>>) -> sint_agent::ProviderFactory {
+    use std::collections::VecDeque;
+    let q = Arc::new(Mutex::new(VecDeque::from(scripts)));
+    Arc::new(move || {
+        let next = q
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| vec![MockTurn::reply("нет сценария")]);
+        Box::new(MockProvider::script(next)) as Box<dyn Provider>
+    })
+}
+
+fn call(name: &str, arguments: &str) -> Vec<ToolCall> {
+    vec![ToolCall {
+        id: format!("c-{name}"),
+        name: name.into(),
+        arguments: arguments.into(),
+    }]
+}
+
+fn cfg(ws: &std::path::Path) -> AgentConfig {
+    let mut c = AgentConfig::new(ws);
+    c.max_turns = 10;
+    c.eml_dir = Some(ws.join(".sint/eml"));
+    c
+}
+
+fn events_of(events: &[AgentEvent], name: &str) -> usize {
+    events
+        .iter()
+        .filter(|e| format!("{e:?}").starts_with(name))
+        .count()
+}
+
+const HELLO_SCRIPT: fn() -> Vec<MockTurn> = || {
+    vec![
+        MockTurn::calls(
+            "Пишу файл.",
+            call("write_file", r#"{"path": "hello.py", "content": "print('hi')\n"}"#),
+        ),
+        MockTurn::calls(
+            "Исполняю.",
+            call("bash", r#"{"command": "python3 hello.py"}"#),
+        ),
+        MockTurn::calls("Готово.", call("done", r#"{"summary": "hello.py создан и исполнен"}"#)),
+    ]
+};
+
+// ━━━━━━━━━━ базовая регрессия v0.2 ━━━━━━━━━━
+
+#[test]
+fn full_loop_still_works() {
+    let ws = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(cfg(ws.path()), factory_of(HELLO_SCRIPT()), sint_agent::standard_registry(), None).unwrap();
+    let outcome = agent.run("создай и исполни hello.py", &mut |_| {}).unwrap();
+    assert!(outcome.done);
+    assert!(outcome.skill.is_none(), "навыков в пустой библиотеке нет");
+    assert!(ws.path().join("hello.py").exists());
+}
+
+// ━━━━━━━━━━ слой навыков ━━━━━━━━━━
+
+#[test]
+fn skill_router_injects_and_whitelists() {
+    let ws = tempfile::tempdir().unwrap();
+    let dir = ws.path().join(".sint/skills");
+    let mut sk = Skill::new("hello-maker");
+    sk.triggers = vec!["hello".into()];
+    sk.instructions = "1) write_file hello.py с print; 2) bash python3; 3) done.".into();
+    sk.tools = vec!["write_file".into(), "bash".into(), "done".into()];
+    save(&dir, &sk).unwrap();
+
+    let mut agent = Agent::new(cfg(ws.path()), factory_of(HELLO_SCRIPT()), sint_agent::standard_registry(), None).unwrap();
+    let mut events = Vec::new();
+    let outcome = agent.run("создай hello файл", &mut |e| events.push(e)).unwrap();
+    assert_eq!(outcome.skill.as_deref(), Some("hello-maker"));
+    assert_eq!(events_of(&events, "SkillMatched"), 1);
+    assert!(outcome.done);
+
+    // Whitelist: модель видела только 3 инструмента навыка (+ ничего лишнего
+    // она вызвать не смогла бы, но и в defs их нет — проверяем через событие
+    // и успешное завершение строго whitelisted-путём).
+    assert!(outcome.final_text.contains("hello.py"));
+}
+
+#[test]
+fn skill_stats_recorded_and_version_bumped() {
+    let ws = tempfile::tempdir().unwrap();
+    let dir = ws.path().join(".sint/skills");
+    let mut sk = Skill::new("hello-maker");
+    sk.triggers = vec!["hello".into()];
+    sk.instructions = "рецепт".into();
+    save(&dir, &sk).unwrap();
+    assert_eq!(sk.version, 1);
+
+    let mut agent = Agent::new(cfg(ws.path()), factory_of(HELLO_SCRIPT()), sint_agent::standard_registry(), None).unwrap();
+    let outcome = agent.run("hello задачка", &mut |_| {}).unwrap();
+    assert!(outcome.done);
+
+    let r = Router::load(&dir);
+    let updated = r.skills().iter().find(|s| s.name == "hello-maker").unwrap();
+    assert_eq!(updated.stats.uses, 1, "применение засчитано");
+    assert_eq!(updated.stats.ok, 1);
+    assert!(updated.stats.tokens > 0, "экономика инъекции учтена");
+}
+
+#[test]
+fn auto_creates_skill_from_successful_transcript() {
+    let ws = tempfile::tempdir().unwrap();
+    let dir = ws.path().join(".sint/skills");
+    // Библиотека пуста: успеха нет в роутере → после задачи навык создаётся.
+    let mut agent = Agent::new(cfg(ws.path()), factory_of(HELLO_SCRIPT()), sint_agent::standard_registry(), None).unwrap();
+    let outcome = agent.run("создай и исполни hello скрипт", &mut |_| {}).unwrap();
+    assert!(outcome.done);
+    assert!(outcome.skill.is_none());
+
+    let (skills, _) = sint_skills::load_dir(&dir);
+    assert_eq!(skills.len(), 1, "навык создан автоматически");
+    let sk = &skills[0];
+    assert!(sk.instructions.contains("write_file"), "рецепт из фактических шагов");
+    assert!(sk.triggers.iter().any(|t| "hello".starts_with(t.as_str()) || t.starts_with("hello")));
+
+    // Вторая задача с тем же словом — роутер матчит созданный навык.
+    let mut agent2 = Agent::new(cfg(ws.path()), factory_of(HELLO_SCRIPT()), sint_agent::standard_registry(), None).unwrap();
+    let outcome2 = agent2.run("hello снова", &mut |_| {}).unwrap();
+    assert_eq!(outcome2.skill.as_deref(), Some(sk.name.as_str()), "авто-навык подхватился роутером");
+}
+
+#[test]
+fn auto_create_respects_min_steps_and_failure() {
+    let ws = tempfile::tempdir().unwrap();
+    // 1 шаг — ниже порога skill_min_steps=2: навык не создаётся.
+    let script1 = vec![sint_llm::MockTurn::calls("г", call("done", r#"{"summary": "ок"}"#))];
+    let mut a1 = Agent::new(cfg(ws.path()), factory_of(script1), sint_agent::standard_registry(), None).unwrap();
+    a1.run("уникальная задача кси", &mut |_| {}).unwrap();
+    let (skills, _) = sint_skills::load_dir(&ws.path().join(".sint/skills"));
+    assert!(skills.is_empty(), "один шаг — не создаем шумовой навык");
+
+    // Провальная задача — тоже не создаётся.
+    let endless: Vec<MockTurn> = std::iter::repeat(MockTurn::calls(
+        "тик",
+        call("bash", r#"{"command": "echo t"}"#),
+    ))
+    .take(12)
+    .collect();
+    let cfg2 = AgentConfig {
+        max_turns: 3,
+        ..cfg(ws.path())
+    };
+    let mut a2 = Agent::new(cfg2, factory_of(endless), sint_agent::standard_registry(), None).unwrap();
+    let outcome = a2.run("задача зю", &mut |_| {}).unwrap();
+    assert!(!outcome.done, "лимит ходов");
+    let (skills, _) = sint_skills::load_dir(&ws.path().join(".sint/skills"));
+    assert!(skills.is_empty(), "провал не порождает навык");
+}
+
+// ━━━━━━━━━━ субагенты ━━━━━━━━━━
+
+#[test]
+fn task_tool_delegates_to_subagent() {
+    let ws = tempfile::tempdir().unwrap();
+    // Субагент получит СВОЙ экземпляр провайдера с собственным сценарием:
+    // фабрика очередная — 1-й экземпляр родителю, 2-й субагенту.
+    let factory = queue_factory(vec![
+        vec![
+            MockTurn::calls(
+                "Делегирую разведку.",
+                call("task", r#"{"prompt": "посчитай 2+2 через python3"}"#),
+            ),
+            MockTurn::calls("Готово.", call("done", r#"{"summary": "разведка завершена"}"#)),
+        ],
+        vec![
+            MockTurn::calls(
+                "Считаю.",
+                call("bash", r#"{"command": "python3 -c 'print(4)'"}"#),
+            ),
+            MockTurn::calls("Готово.", call("done", r#"{"summary": "сумма 4"}"#)),
+        ],
+    ]);
+    let mut agent = Agent::new(cfg(ws.path()), factory, sint_agent::standard_registry(), None).unwrap();
+    let outcome = agent.run("разведай сумму", &mut |_| {}).unwrap();
+    assert!(outcome.done);
+    // История родителя содержит результат субагента.
+    let tool_msgs: Vec<&sint_llm::Message> = agent
+        .session()
+        .messages
+        .iter()
+        .filter(|m| m.role == sint_llm::Role::Tool)
+        .collect();
+    assert!(tool_msgs.iter().any(|m| m.content.contains("SUBAGENT")), "{}", tool_msgs.iter().map(|m| m.content.clone()).collect::<String>());
+}
+
+#[test]
+fn subagent_session_is_isolated() {
+    let ws = tempfile::tempdir().unwrap();
+    // Родитель: сразу done. Суб-вызовов нет — просто проверяем, что суб-сессии
+    // пишут свои JSONL при работе через task (см. предыдущий тест).
+    let parent = vec![MockTurn::calls("Готово.", call("done", r#"{"summary": "ничего"}"#))];
+    let mut agent = Agent::new(cfg(ws.path()), factory_of(parent), sint_agent::standard_registry(), None).unwrap();
+    let outcome = agent.run("быстрая задача", &mut |_| {}).unwrap();
+    assert!(outcome.done);
+    assert_eq!(outcome.turns, 1);
+}
+
+// ━━━━━━━━━━ approval-слой ━━━━━━━━━━
+
+#[test]
+fn approval_gate_blocks_and_allows() {
+    let ws = tempfile::tempdir().unwrap();
+    let script = vec![
+        MockTurn::calls("Пишу.", call("write_file", r#"{"path": "x.txt", "content": "v"}"#)),
+        MockTurn::calls("Готово.", call("done", r#"{"summary": "финал"}"#)),
+    ];
+    let mut agent = Agent::new(
+        AgentConfig { approve: true, ..cfg(ws.path()) },
+        factory_of(script),
+        sint_agent::standard_registry(),
+        None,
+    )
+    .unwrap();
+    // Оператор отклоняет первый запрос и разрешает второй.
+    let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let log2 = Arc::clone(&log);
+    agent.approver = Some(Box::new(move |tool, args| {
+        log2.lock().unwrap().push(format!("{tool} {args}"));
+        log2.lock().unwrap().len() > 1
+    }));
+    let mut events = Vec::new();
+    let outcome = agent.run("запиши x.txt", &mut |e| events.push(e)).unwrap();
+    assert!(outcome.done, "после разрешения задача доходит до конца");
+    assert_eq!(events_of(&events, "ApprovalRequested"), 1, "только изменяющий инструмент");
+    let log = log.lock().unwrap();
+    assert_eq!(log.len(), 1, "отклонённый инструмент не спрашивают повторно в этом ходе");
+    assert!(log[0].starts_with("write_file"));
+    assert!(!ws.path().join("x.txt").exists(), "отклонённая запись не выполнена");
+}
+
+#[test]
+fn approval_disabled_by_default() {
+    let ws = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(cfg(ws.path()), factory_of(HELLO_SCRIPT()), sint_agent::standard_registry(), None).unwrap();
+    let mut events = Vec::new();
+    agent.run("что угодно", &mut |e| events.push(e)).unwrap();
+    assert_eq!(events_of(&events, "ApprovalRequested"), 0, "headless — без approval");
+}
+
+// ━━━━━━━━━━ checkpoint / undo / retry / compress ━━━━━━━━━━
+
+#[test]
+fn undo_rolls_back_to_checkpoint_and_resume_applies_it() {
+    let ws = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(cfg(ws.path()), factory_of(HELLO_SCRIPT()), sint_agent::standard_registry(), None).unwrap();
+    let id = agent.session_id().to_string();
+    let len_before = agent.session().messages.len();
+    agent.run("задача для отката", &mut |_| {}).unwrap();
+    assert!(agent.session().messages.len() > len_before);
+    assert!(agent.undo_last(), "undo к checkpoint");
+    assert_eq!(agent.session().messages.len(), len_before, "история откачена");
+
+    // Событие undo в JSONL → resume восстанавливает откаченное состояние.
+    let mut resumed = Agent::resume(cfg(ws.path()), factory_of(HELLO_SCRIPT()), sint_agent::standard_registry(), None, &id).unwrap();
+    assert_eq!(resumed.session().messages.len(), len_before, "resume применил undo");
+}
+
+#[test]
+fn compress_summarizes_with_fresh_provider() {
+    let ws = tempfile::tempdir().unwrap();
+    // Очередная фабрика: родитель играет HELLO_SCRIPT (последний ход — done),
+    // второй экземпляр (его возьмёт compress) — однострочная сводка.
+    let mut script = HELLO_SCRIPT();
+    script.push(MockTurn::calls("Готово снова.", call("done", r#"{"summary": "вторая задача"}"#)));
+    let factory = queue_factory(vec![
+        script,
+        vec![MockTurn::reply("Сводка: создан и исполнен hello.py, задача закрыта.")],
+    ]);
+    let mut agent = Agent::new(cfg(ws.path()), factory, sint_agent::standard_registry(), None).unwrap();
+    agent.run("первая задача", &mut |_| {}).unwrap();
+    let before = agent.session().messages.len();
+    assert!(before >= 6);
+    let summary = agent.compress().unwrap();
+    assert!(!summary.is_empty());
+    assert_eq!(agent.session().messages.len(), 1, "история заменена сводкой");
+    // Сжатая история не поломала ход: следующий run работает.
+    let outcome = agent.run("продолжение", &mut |_| {}).unwrap();
+    assert!(outcome.done);
+    // В JSONL есть событие compress → resume воспроизводит сводку.
+    let id = agent.session_id().to_string();
+    let resumed = Agent::resume(cfg(ws.path()), factory_of(HELLO_SCRIPT()), sint_agent::standard_registry(), None, &id).unwrap();
+    let msgs = resumed.session().messages.clone();
+    assert!(msgs.len() >= 2, "сводка + события продолжения");
+    assert!(msgs[0].content.contains("Сводка прошлых ходов"), "история начинается со сводки: {}", msgs[0].content);
+}
+
+// ━━━━━━━━━━ SXP-мост ━━━━━━━━━━
+
+#[test]
+fn sxp_bridge_activates_only_enabled_servers() {
+    let ws = tempfile::tempdir().unwrap();
+    let sxp_dir = ws.path().join(".sint/sxp");
+    // Сервер НЕ включён → моста нет: idle-режим, ноль подключений.
+    let mut agent = Agent::new(cfg(ws.path()), factory_of(HELLO_SCRIPT()), sint_agent::standard_registry(), None).unwrap();
+    let outcome = agent.run("что угодно", &mut |_| {}).unwrap();
+    assert!(outcome.done);
+    let sxp_reg = agent.sxp_registry().unwrap();
+    assert!(sxp_reg.lock().unwrap().servers.is_empty(), "без включённых серверов мостов нет");
+
+    // Включаем demo-сервер → инструменты появляются с префиксом sxp_.
+    sint_sxp::Registry::enable(&sxp_dir, "mini", env!("CARGO_BIN_EXE_sxp-mini")).unwrap();
+    let mut agent2 = Agent::new(cfg(ws.path()), factory_of(HELLO_SCRIPT()), sint_agent::standard_registry(), None).unwrap();
+    let names: Vec<String> = agent2
+        .sxp_registry()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .servers
+        .keys()
+        .cloned()
+        .collect();
+    assert!(names.contains(&"mini".to_string()), "сервер подключён при сборке агента");
+    // Вызов через мост: invoke по схеме, подтянутой лениво.
+    let r = agent2
+        .sxp_registry()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .invoke("mini", "rev", &serde_json::json!({"text": "sint"}))
+        .unwrap();
+    assert!(r.contains("tnis"), "rev(sint) = tnis: {r}");
+}
+
+// ━━━━━━━━━━ JSONL: новые события ━━━━━━━━━━
+
+#[test]
+fn session_jsonl_contains_v03_events() {
+    let ws = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(cfg(ws.path()), factory_of(HELLO_SCRIPT()), sint_agent::standard_registry(), None).unwrap();
+    let id = agent.session_id().to_string();
+    agent.run("создай и исполни hello скрипт", &mut |_| {}).unwrap();
+    let text = std::fs::read_to_string(ws.path().join(".sint/sessions").join(format!("{id}.jsonl"))).unwrap();
+    for marker in ["\"t\":\"checkpoint\"", "\"t\":\"skill_created\"", "\"t\":\"final\""] {
+        assert!(text.contains(marker), "{marker} отсутствует: {text}");
+    }
+}

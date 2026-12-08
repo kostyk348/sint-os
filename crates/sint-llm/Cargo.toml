@@ -1,0 +1,11 @@
+[package]
+name = "sint-llm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Единый LLM API SINT-OS: OpenAI-совместимый и Anthropic провайдеры, SSE-стриминг, tool-calling, retry"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

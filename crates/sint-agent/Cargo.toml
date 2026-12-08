@@ -1,0 +1,26 @@
+[package]
+name = "sint-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Цикл агента SINT-OS: LLM + инструменты, сессии JSONL, resume, зеркало в .eml, финальный Oracle"
+
+[[bin]]
+name = "sxp-mini"
+path = "src/bin/sxp-mini.rs"
+
+[dependencies]
+sint-llm.workspace = true
+sint-skills.workspace = true
+sint-sxp.workspace = true
+sint-tools.workspace = true
+sint-contracts.workspace = true
+sint-oracles.workspace = true
+sint-homeo.workspace = true
+sint-eml.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]

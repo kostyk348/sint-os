@@ -1,0 +1,1003 @@
+//! sint-agent — агентный цикл SINT-OS (v0.3).
+//!
+//! Новое в v0.3:
+//! * **навыки** (`sint-skills`): детерминированный роутер активирует навык,
+//!   если задача совпала с триггерами; в контекст инъецируется компактный
+//!   рецепт, инструменты режутся whitelist'ом; после задачи — запись
+//!   статистики и авто-создание нового навыка из успешного транскрипта;
+//! * **SXP-мост** (`sint-sxp`): активные серверы подключаются лениво, схемы
+//!   подтягиваются при первом вызове — в idle 0 токенов;
+//! * **субагенты**: инструмент `task` делегирует подзадачу изолированной
+//!   сессии (та же модель, свой лимит ходов, без вложенных task);
+//! * **approval-слой**: `bash`/`write_file`/`edit_file`/`sxp_*` проходят
+//!   через callback-подтверждение (интерактивный режим / API);
+//! * **история как транзакции**: checkpoint перед каждой задачей, `undo`
+//!   откатывает к последнему checkpoint, `compress` сжимает историю
+//!   (LLM-сводка с детерминированным фолбэком), всё фиксируется в JSONL.
+
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use sint_contracts::Contract;
+use sint_eml::{Part, SintMessage, SintState, Vault, VaultError};
+use sint_llm::{ChatRequest, LlmError, Message, Provider, StreamDelta, Usage};
+use sint_skills::{allowed_tools, system_block, Factory, Match, Router};
+use sint_sxp::Registry as SxpRegistry;
+use sint_tools::{run_contract_oracle, Tool, ToolCtx, ToolRegistry, ToolResult};
+use tempfile::tempdir;
+
+/// Инструменты, требующие подтверждения оператора (approval-слой).
+const APPROVABLE: &[&str] = &["bash", "write_file", "edit_file"];
+
+/// Конфигурация агента/сессии.
+#[derive(Clone, Debug)]
+pub struct AgentConfig {
+    /// Корень workspace — песочница всех инструментов.
+    pub workspace: PathBuf,
+    /// Каталог JSONL-сессий (по умолчанию `<workspace>/.sint/sessions`).
+    pub sessions_dir: PathBuf,
+    /// Каталог .eml-ваултов для зеркала (None — не писать).
+    pub eml_dir: Option<PathBuf>,
+    /// Каталог навыков (None — слой навыков выключен).
+    pub skills_dir: Option<PathBuf>,
+    /// Автоматически создавать навык из успешной задачи.
+    pub skill_auto_create: bool,
+    /// Минимум шагов в транскрипте для авто-создания (борьба с шумом).
+    pub skill_min_steps: u32,
+    /// Каталог SXP-реестра (None — внешние инструменты выключены).
+    pub sxp_dir: Option<PathBuf>,
+    /// Требовать подтверждения на изменяющие инструменты (approval-слой).
+    pub approve: bool,
+    pub max_turns: u32,
+    /// Лимит ходов субагента (task).
+    pub subagent_max_turns: u32,
+    pub tool_timeout_s: u64,
+    pub tool_max_output: usize,
+    pub temperature: f64,
+    /// Системный промпт.
+    pub system: String,
+}
+
+impl AgentConfig {
+    pub fn new(workspace: impl Into<PathBuf>) -> Self {
+        let workspace = workspace.into();
+        Self {
+            workspace: workspace.clone(),
+            sessions_dir: workspace.join(".sint").join("sessions"),
+            eml_dir: Some(workspace.join(".sint").join("eml")),
+            skills_dir: Some(workspace.join(".sint").join("skills")),
+            skill_auto_create: true,
+            skill_min_steps: 2,
+            sxp_dir: Some(workspace.join(".sint").join("sxp")),
+            approve: false,
+            max_turns: 24,
+            subagent_max_turns: 8,
+            tool_timeout_s: 60,
+            tool_max_output: 8000,
+            temperature: 0.7,
+            system: DEFAULT_SYSTEM_PROMPT.into(),
+        }
+    }
+}
+
+pub const DEFAULT_SYSTEM_PROMPT: &str = r#"Ты — агент SINT-OS, работающий в каталоге проекта (workspace) на Linux.
+Инструменты: bash, read_file, write_file, edit_file, glob, grep, ls, oracle, done, task.
+Правила:
+1. Работай шаг за шагом: сначала прочитай то, что меняешь (read_file/grep/glob), потом правь (edit_file/write_file), потом проверяй (bash/oracle).
+2. Не выдумывай содержимое файлов — сначала посмотри.
+3. Пути указывай относительно workspace; выход за его пределы запрещён.
+4. bash исполняется без секретов окружения и с тайм-аутом; длинный вывод усечётся.
+5. Если в контексте появился блок [НАВЫК …] — следуй его рецепту: это проверенный путь решения.
+6. Для изолированной подзадачи (поиск, разведка) используй task {prompt} — субагент вернёт итог.
+7. Когда задача выполнена и проверена — вызови done {summary}. Это единственный способ завершить работу.
+8. Если к сессии привязан контракт — вызывай oracle перед done: итог должен быть ORACLE: PASS.
+Отвечай кратко и по делу, без болтовни вне сути задачи."#;
+
+/// События цикла — для TUI/логов/webui/RPC.
+#[derive(Clone, Debug)]
+pub enum AgentEvent {
+    /// Начало хода модели.
+    TurnStart(u32),
+    /// Текстовая дельта ответа модели (стриминг).
+    Delta(String),
+    /// Модель запросила инструмент.
+    ToolCall { name: String, arguments: String },
+    /// Инструмент вернул результат.
+    ToolResult { name: String, ok: bool, output: String },
+    /// Роутер активировал навык (экономика инъекции видна явно).
+    SkillMatched { name: String, injected_tokens: u64 },
+    /// Запрошено подтверждение (approval-слой).
+    ApprovalRequested { name: String, arguments: String },
+    /// Финальный текст задачи.
+    Final(String),
+}
+
+/// Сводка финального оракула (если контракт привязан).
+#[derive(Clone, Debug)]
+pub struct OracleSummary {
+    pub pass: bool,
+    pub lines: Vec<String>,
+}
+
+/// Итог прогона задачи.
+#[derive(Clone, Debug)]
+pub struct AgentOutcome {
+    pub session_id: String,
+    pub done: bool,
+    pub final_text: String,
+    pub turns: u32,
+    pub tokens: u64,
+    pub oracle: Option<OracleSummary>,
+    /// Активированный навык, если роутер сработал.
+    pub skill: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum AgentError {
+    Llm(LlmError),
+    Vault(VaultError),
+    Io(std::io::Error),
+}
+
+impl fmt::Display for AgentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AgentError::Llm(e) => write!(f, "LLM: {e}"),
+            AgentError::Vault(e) => write!(f, "ваулт: {e}"),
+            AgentError::Io(e) => write!(f, "I/O: {e}"),
+        }
+    }
+}
+impl std::error::Error for AgentError {}
+impl From<LlmError> for AgentError {
+    fn from(e: LlmError) -> Self {
+        AgentError::Llm(e)
+    }
+}
+impl From<VaultError> for AgentError {
+    fn from(e: VaultError) -> Self {
+        AgentError::Vault(e)
+    }
+}
+impl From<std::io::Error> for AgentError {
+    fn from(e: std::io::Error) -> Self {
+        AgentError::Io(e)
+    }
+}
+
+/// Сессия: метаданные + история сообщений (единая модель sint-llm).
+#[derive(Clone, Debug)]
+pub struct Session {
+    pub id: String,
+    pub created: u64,
+    pub model: String,
+    pub provider: String,
+    pub turns: u32,
+    pub tokens: u64,
+    pub messages: Vec<Message>,
+}
+
+pub type ProviderFactory = Arc<dyn Fn() -> Box<dyn Provider> + Send>;
+pub type Approver = Box<dyn FnMut(&str, &str) -> bool + Send>;
+
+/// Агент: фабрика провайдеров + реестр инструментов + контракт + сессия.
+pub struct Agent {
+    cfg: AgentConfig,
+    factory: ProviderFactory,
+    provider: Box<dyn Provider>,
+    registry: ToolRegistry,
+    contract: Option<Contract>,
+    session: Session,
+    eml: Option<Vault>,
+    sxp: Option<Arc<Mutex<SxpRegistry>>>,
+    /// Подтверждение изменяющих инструментов (интерактив/API).
+    pub approver: Option<Approver>,
+    /// Длина истории на последнем checkpoint (для undo). None — checkpoint'а нет.
+    last_checkpoint: Option<usize>,
+}
+
+impl Agent {
+    /// Новая сессия. Провайдер создаётся фабрикой — она же обслуживает
+    /// субагентов и compress (каждому нужен свой экземпляр).
+    pub fn new(
+        cfg: AgentConfig,
+        factory: ProviderFactory,
+        registry: ToolRegistry,
+        contract: Option<Contract>,
+    ) -> Result<Agent, AgentError> {
+        let provider = factory();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let id = format!("s-{:x}", now as u64);
+        let session = Session {
+            id: id.clone(),
+            created: now as u64,
+            model: provider.model().to_string(),
+            provider: provider.name().to_string(),
+            turns: 0,
+            tokens: 0,
+            messages: Vec::new(),
+        };
+        Self::assemble(cfg, factory, provider, registry, contract, session, true)
+    }
+
+    /// Продолжить существующую сессию (история восстанавливается из JSONL,
+    /// включая undo/compress).
+    pub fn resume(
+        cfg: AgentConfig,
+        factory: ProviderFactory,
+        registry: ToolRegistry,
+        contract: Option<Contract>,
+        session_id: &str,
+    ) -> Result<Agent, AgentError> {
+        let path = cfg.sessions_dir.join(format!("{session_id}.jsonl"));
+        let text = std::fs::read_to_string(&path)?;
+        let mut session = Session {
+            id: session_id.to_string(),
+            created: 0,
+            model: String::new(),
+            provider: String::new(),
+            turns: 0,
+            tokens: 0,
+            messages: Vec::new(),
+        };
+        for line in text.lines() {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            match v["t"].as_str() {
+                Some("meta") => {
+                    session.created = v["created"].as_u64().unwrap_or(0);
+                    session.model = v["model"].as_str().unwrap_or_default().to_string();
+                    session.provider = v["provider"].as_str().unwrap_or_default().to_string();
+                    session.turns = v["turns"].as_u64().unwrap_or(0) as u32;
+                    session.tokens = v["tokens"].as_u64().unwrap_or(0);
+                }
+                Some("msg") => {
+                    if let Ok(m) = serde_json::from_value::<Message>(v["message"].clone()) {
+                        session.messages.push(m);
+                    }
+                }
+                Some("final") => {
+                    session.turns = v["turns"].as_u64().unwrap_or(0) as u32;
+                    session.tokens = v["tokens"].as_u64().unwrap_or(0);
+                }
+                Some("undo") => {
+                    // Откат к checkpoint: длина истории сохранена в событии.
+                    let to = v["to"].as_u64().unwrap_or(0) as usize;
+                    session.messages.truncate(to);
+                }
+                Some("compress") => {
+                    // История заменена сводкой: воспроизводим это состояние.
+                    let to = v["to"].as_u64().unwrap_or(1) as usize;
+                    session.messages.truncate(to);
+                    let summary = v["summary"].as_str().unwrap_or_default().to_string();
+                    if !summary.is_empty() {
+                        session
+                            .messages
+                            .push(Message::user(format!("[Сводка прошлых ходов]\n{summary}")));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Модель/провайдер сессии могут смениться при resume — фиксируем факт.
+        let provider = factory();
+        if session.model.is_empty() {
+            session.model = provider.model().to_string();
+            session.provider = provider.name().to_string();
+        }
+        Self::assemble(cfg, factory, provider, registry, contract, session, false)
+    }
+
+    fn assemble(
+        cfg: AgentConfig,
+        factory: ProviderFactory,
+        provider: Box<dyn Provider>,
+        mut registry: ToolRegistry,
+        contract: Option<Contract>,
+        session: Session,
+        fresh: bool,
+    ) -> Result<Agent, AgentError> {
+        std::fs::create_dir_all(&cfg.sessions_dir)?;
+        // SXP-мост: активные серверы (servers.json) → bridge-инструменты.
+        let sxp = match &cfg.sxp_dir {
+            Some(dir) => {
+                let reg = Arc::new(Mutex::new(SxpRegistry::load(dir)));
+                for (name, cmd) in SxpRegistry::enabled_servers(dir) {
+                    let connected = reg.lock().expect("sxp lock").connect(&name, &cmd);
+                    match connected {
+                        Ok(tools) => {
+                            for stub in tools {
+                                registry.register(Box::new(SxpBridgeTool::new(&name, stub, Arc::clone(&reg))));
+                            }
+                        }
+                        Err(e) => eprintln!("[sint] SXP-сервер «{name}» недоступен: {e}"),
+                    }
+                }
+                Some(reg)
+            }
+            None => None,
+        };
+        let eml = match (&cfg.eml_dir, fresh) {
+            (Some(dir), true) => {
+                std::fs::create_dir_all(dir)?;
+                Some(Vault::create(dir, &session.id)?)
+            }
+            (Some(dir), false) => match Vault::open(dir, &session.id) {
+                Ok(v) => Some(v),
+                Err(_) => {
+                    std::fs::create_dir_all(dir)?;
+                    Some(Vault::create(dir, &session.id)?)
+                }
+            },
+            _ => None,
+        };
+        let mut agent = Agent {
+            cfg,
+            factory,
+            provider,
+            registry,
+            contract,
+            session,
+            eml,
+            sxp,
+            approver: None,
+            last_checkpoint: None,
+        };
+        if fresh {
+            agent.save_event(&serde_json::json!({
+                "t": "meta",
+                "id": agent.session.id,
+                "created": agent.session.created,
+                "model": agent.session.model,
+                "provider": agent.session.provider,
+                "turns": agent.session.turns,
+                "tokens": agent.session.tokens,
+            }));
+        }
+        Ok(agent)
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.session.id
+    }
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+    pub fn config(&self) -> &AgentConfig {
+        &self.cfg
+    }
+    pub fn sxp_registry(&self) -> Option<Arc<Mutex<SxpRegistry>>> {
+        self.sxp.clone()
+    }
+
+    fn save_event(&self, ev: &serde_json::Value) {
+        let path = self.cfg.sessions_dir.join(format!("{}.jsonl", self.session.id));
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            use std::io::Write as _;
+            let _ = writeln!(f, "{ev}");
+        }
+    }
+
+    fn eml_emit(&mut self, state: SintState, note: &str, artifact: Option<&str>) {
+        if let Some(vault) = self.eml.as_mut() {
+            let mut parts = vec![Part::text("text/x-sint-note", note)];
+            if let Some(a) = artifact {
+                parts.push(Part::text("text/x-sint-artifact", a));
+            }
+            let mut msg = SintMessage::new(self.session.id.clone(), state, None, parts);
+            let _ = vault.append(&mut msg);
+        }
+    }
+
+    fn ctx(&self) -> ToolCtx {
+        ToolCtx::new(
+            self.cfg.workspace.clone(),
+            self.cfg.tool_timeout_s,
+            self.cfg.tool_max_output,
+        )
+    }
+
+    // ━━━━━━━━━━ undo / retry / compress ━━━━━━━━━━
+
+    /// Откатить историю к последнему checkpoint (перед последней задачей).
+    pub fn undo_last(&mut self) -> bool {
+        let Some(to) = self.last_checkpoint else {
+            return false;
+        };
+        if self.session.messages.len() <= to {
+            return false;
+        }
+        self.session.messages.truncate(to);
+        self.save_event(&serde_json::json!({
+            "t": "undo",
+            "to": to,
+        }));
+        true
+    }
+
+    /// Сжать историю в сводку (LLM с отдельного экземпляра фабрики;
+    /// при ошибке — детерминированный фолбэк). Возвращает сводку.
+    pub fn compress(&mut self) -> Result<String, AgentError> {
+        if self.session.messages.len() < 3 {
+            return Ok(String::from("нечего сжимать: история коротка"));
+        }
+        let history = self
+            .session
+            .messages
+            .iter()
+            .map(|m| {
+                let role = match m.role {
+                    sint_llm::Role::User => "пользователь",
+                    sint_llm::Role::Assistant => "агент",
+                    sint_llm::Role::Tool => "инструмент",
+                    sint_llm::Role::System => "система",
+                };
+                let content: String = m.content.chars().take(400).collect();
+                format!("{role}: {content}")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let chat = ChatRequest {
+            model: self.provider.model().to_string(),
+            system: Some(
+                "Сожми историю диалога агента в краткую сводку: задача, что сделано, \
+                 текущее состояние, что осталось. Максимум 150 слов, без вежливости."
+                    .into(),
+            ),
+            messages: vec![Message::user(history)],
+            tools: vec![],
+            temperature: 0.2,
+            max_tokens: Some(400),
+            stream: false,
+        };
+        // Отдельный экземпляр провайдера: основной скрипт не расходуется.
+        let summary = match (self.factory)().chat(&chat) {
+            Ok(resp) if !resp.content.trim().is_empty() => resp.content.trim().to_string(),
+            _ => {
+                // Детерминированный фолбэк: первая задача + последние штрихи.
+                let first = self
+                    .session
+                    .messages
+                    .iter()
+                    .find(|m| m.role == sint_llm::Role::User)
+                    .map(|m| m.content.chars().take(200).collect::<String>())
+                    .unwrap_or_default();
+                format!("[фолбэк] задача: {first}; история сокращена механически")
+            }
+        };
+        let summary = summary.chars().take(2000).collect::<String>();
+        let old_len = self.session.messages.len();
+        self.session.messages = vec![Message::user(format!(
+            "[Сводка прошлых ходов]\n{summary}\n\nПродолжай работу по текущей задаче."
+        ))];
+        self.last_checkpoint = Some(self.session.messages.len());
+        self.save_event(&serde_json::json!({
+            "t": "compress",
+            // to: 0 — история полностью заменяется сводкой (не усечением).
+            "to": 0,
+            "from": old_len,
+            "summary": summary,
+        }));
+        Ok(summary)
+    }
+
+    // ━━━━━━━━━━ основной цикл ━━━━━━━━━━
+
+    /// Запустить задачу в сессии. `sink` получает события по мере хода.
+    pub fn run(
+        &mut self,
+        user_prompt: &str,
+        sink: &mut dyn FnMut(AgentEvent),
+    ) -> Result<AgentOutcome, AgentError> {
+        // Checkpoint: точка отката для /undo перед задачей.
+        self.last_checkpoint = Some(self.session.messages.len());
+        self.save_event(&serde_json::json!({
+            "t": "checkpoint",
+            "len": self.last_checkpoint,
+        }));
+
+        // Слой навыков: детерминированный роутер, инъекция только при совпадении.
+        let matched: Option<Match> = self
+            .cfg
+            .skills_dir
+            .as_ref()
+            .map(|d| Router::load(d).match_prompt(user_prompt))
+            .flatten();
+        let mut injected_tokens = 0u64;
+        let mut allowed: Option<Vec<String>> = None;
+        let mut system = self.cfg.system.clone();
+        if let Some(m) = &matched {
+            let block = system_block(&m.skill);
+            injected_tokens = m.injected_tokens();
+            system.push_str("\n\n");
+            system.push_str(&block);
+            allowed = allowed_tools(&m.skill, &self.registry.names());
+            sink(AgentEvent::SkillMatched {
+                name: m.skill.name.clone(),
+                injected_tokens,
+            });
+            self.save_event(&serde_json::json!({
+                "t": "skill",
+                "name": m.skill.name,
+                "injected_tokens": injected_tokens,
+            }));
+        }
+
+        self.session.messages.push(Message::user(user_prompt));
+        self.save_event(&serde_json::json!({
+            "t": "msg",
+            "message": serde_json::to_value(self.session.messages.last().unwrap()).unwrap(),
+        }));
+        self.eml_emit(
+            SintState::Spec,
+            &format!("задача агента: {}", user_prompt.chars().take(500).collect::<String>()),
+            None,
+        );
+
+        let mut done = false;
+        let mut final_text = String::new();
+        let mut turn: u32 = 0;
+        let mut limit_hit = false;
+        let mut tool_seq: Vec<(String, String)> = Vec::new();
+
+        while turn < self.cfg.max_turns {
+            turn += 1;
+            self.session.turns = turn;
+            sink(AgentEvent::TurnStart(turn));
+
+            let defs = match &allowed {
+                Some(list) => self
+                    .registry
+                    .defs()
+                    .into_iter()
+                    .filter(|d| list.contains(&d.name))
+                    .collect(),
+                None => self.registry.defs(),
+            };
+            let req = ChatRequest {
+                model: self.provider.model().to_string(),
+                system: Some(system.clone()),
+                messages: self.session.messages.clone(),
+                tools: defs,
+                temperature: self.cfg.temperature,
+                max_tokens: None,
+                stream: true,
+            };
+            let resp = {
+                let provider = &mut self.provider;
+                let mut on_delta = |d: StreamDelta| {
+                    if let Some(t) = &d.text {
+                        sink(AgentEvent::Delta(t.clone()));
+                    }
+                };
+                provider.chat_stream(&req, &mut on_delta)?
+            };
+            let usage = resp
+                .usage
+                .unwrap_or_else(|| Usage::estimate(&resp.content));
+            self.session.tokens += usage.total();
+
+            let calls = resp.tool_calls.clone();
+            self.session
+                .messages
+                .push(Message::assistant_with_calls(resp.content.clone(), calls.clone()));
+            self.save_event(&serde_json::json!({
+                "t": "msg",
+                "message": serde_json::to_value(self.session.messages.last().unwrap()).unwrap(),
+            }));
+
+            if calls.is_empty() {
+                final_text = resp.content.clone();
+                done = true;
+                sink(AgentEvent::Final(final_text.clone()));
+                break;
+            }
+
+            let mut task_done = false;
+            for tc in calls {
+                sink(AgentEvent::ToolCall {
+                    name: tc.name.clone(),
+                    arguments: tc.arguments.clone(),
+                });
+                let (args, parse_err) =
+                    match serde_json::from_str::<serde_json::Value>(&tc.arguments) {
+                        Ok(a) => (a, None),
+                        Err(e) => (serde_json::json!({}), Some(e.to_string())),
+                    };
+                // Approval-слой: изменяющие и внешние инструменты требуют да/нет.
+                if self.cfg.approve && (APPROVABLE.contains(&tc.name.as_str()) || tc.name.starts_with("sxp_")) {
+                    sink(AgentEvent::ApprovalRequested {
+                        name: tc.name.clone(),
+                        arguments: tc.arguments.clone(),
+                    });
+                    let mut approved = true;
+                    if let Some(ask) = self.approver.as_mut() {
+                        approved = ask(&tc.name, &tc.arguments);
+                    }
+                    if !approved {
+                        let result = ToolResult::err("отклонено оператором (approval)");
+                        self.finish_tool_call(&tc, &parse_err, result, sink, &mut tool_seq);
+                        continue;
+                    }
+                }
+                // Субагент: task перехватывается до реестра (нужен фабричный провайдер).
+                let result = if tc.name == "task" {
+                    self.run_subagent(&args, sink)
+                } else {
+                    // Guard whitelist'а навыка.
+                    if let Some(list) = &allowed {
+                        if !list.contains(&tc.name) {
+                            ToolResult::err(format!(
+                                "инструмент «{}» не входит в навык (разрешены: {})",
+                                tc.name,
+                                list.join(", ")
+                            ))
+                        } else {
+                            self.registry.dispatch(&tc.name, &args, &self.ctx())
+                        }
+                    } else {
+                        self.registry.dispatch(&tc.name, &args, &self.ctx())
+                    }
+                };
+                self.finish_tool_call(&tc, &parse_err, result, sink, &mut tool_seq);
+                if tc.name == "done" {
+                    final_text = self
+                        .session
+                        .messages
+                        .last()
+                        .map(|m| m.content.clone())
+                        .unwrap_or_default()
+                        .strip_prefix("DONE: ")
+                        .unwrap_or_default()
+                        .to_string();
+                    if final_text.is_empty() {
+                        final_text = "задача завершена".into();
+                    }
+                    task_done = true;
+                    break;
+                }
+            }
+            if task_done {
+                sink(AgentEvent::Final(final_text.clone()));
+                done = true;
+                break;
+            }
+        }
+        if !done {
+            limit_hit = true;
+            final_text = String::new();
+        }
+
+        // Финальный детерминированный Oracle по контракту (если привязан).
+        let oracle = match &self.contract {
+            Some(c) => {
+                let (pass, lines) = run_contract_oracle(&self.cfg.workspace, c);
+                self.save_event(&serde_json::json!({"t": "oracle", "pass": pass, "lines": lines}));
+                sink(AgentEvent::ToolResult {
+                    name: "oracle".into(),
+                    ok: pass,
+                    output: lines.last().cloned().unwrap_or_default(),
+                });
+                Some(OracleSummary { pass, lines })
+            }
+            None => None,
+        };
+
+        let success = done && oracle.as_ref().map(|o| o.pass).unwrap_or(true);
+        let note = if limit_hit {
+            format!(
+                "сессия {} остановлена по лимиту ходов ({})",
+                self.session.id, self.cfg.max_turns
+            )
+        } else if success {
+            format!(
+                "сессия {} завершена: {} ходов, {} токенов",
+                self.session.id, turn, self.session.tokens
+            )
+        } else {
+            format!("сессия {} завершена, но оракул контракта провален", self.session.id)
+        };
+        let artifact = self
+            .contract
+            .as_ref()
+            .and_then(|c| std::fs::read_to_string(self.cfg.workspace.join(&c.artifact.path)).ok());
+        self.eml_emit(
+            if success { SintState::Accepted } else { SintState::Rejected },
+            &note,
+            artifact.as_deref().filter(|_| success),
+        );
+        self.save_event(&serde_json::json!({
+            "t": "final",
+            "done": done,
+            "accepted": success,
+            "final": final_text,
+            "turns": turn,
+            "tokens": self.session.tokens,
+        }));
+
+        // Слой навыков: статистика применения + авто-создание нового навыка.
+        let skill_name = matched.as_ref().map(|m| m.skill.name.clone());
+        if let (Some(dir), Some(name)) = (&self.cfg.skills_dir, &skill_name) {
+            if let Ok(updated) = Router::load(dir).record(dir, name, success, injected_tokens) {
+                self.save_event(&serde_json::json!({
+                    "t": "skill_stats",
+                    "name": updated.name,
+                    "uses": updated.stats.uses,
+                    "success": success,
+                }));
+            }
+        } else if let Some(dir) = &self.cfg.skills_dir {
+            if self.cfg.skill_auto_create
+                && success
+                && tool_seq.len() >= self.cfg.skill_min_steps as usize
+            {
+                let sk = Factory::from_transcript(user_prompt, &tool_seq, &final_text);
+                if !sint_skills::skill_path(dir, &sk.name).exists() {
+                    match sint_skills::save(dir, &sk) {
+                        Ok(_) => {
+                            self.save_event(&serde_json::json!({
+                                "t": "skill_created",
+                                "name": sk.name,
+                                "steps": tool_seq.len(),
+                            }));
+                        }
+                        Err(e) => eprintln!("[sint] авто-создание навыка не удалось: {e}"),
+                    }
+                }
+            }
+        }
+
+        Ok(AgentOutcome {
+            session_id: self.session.id.clone(),
+            done,
+            final_text,
+            turns: turn,
+            tokens: self.session.tokens,
+            oracle,
+            skill: skill_name,
+        })
+    }
+
+    /// Записать результат tool-вызова в историю/журнал (общая точка).
+    fn finish_tool_call(
+        &mut self,
+        tc: &sint_llm::ToolCall,
+        parse_err: &Option<String>,
+        mut result: ToolResult,
+        sink: &mut dyn FnMut(AgentEvent),
+        tool_seq: &mut Vec<(String, String)>,
+    ) {
+        if let Some(pe) = parse_err {
+            let out = result.output.clone();
+            result.output = format!("аргументы модели не JSON ({pe})\n{out}");
+        }
+        sink(AgentEvent::ToolResult {
+            name: tc.name.clone(),
+            ok: result.ok,
+            output: result.output.chars().take(400).collect(),
+        });
+        tool_seq.push((tc.name.clone(), tc.arguments.chars().take(120).collect()));
+        self.session.messages.push(Message::tool(
+            tc.id.clone(),
+            tc.name.clone(),
+            result.output.clone(),
+        ));
+        self.save_event(&serde_json::json!({
+            "t": "tool",
+            "call": {"id": tc.id, "name": tc.name, "arguments": tc.arguments},
+            "result": {"ok": result.ok, "output": result.output},
+        }));
+        // Tool-сообщение обязано попасть и в общий поток msg — иначе resume
+        // восстановит историю без результатов инструментов.
+        self.save_event(&serde_json::json!({
+            "t": "msg",
+            "message": serde_json::to_value(self.session.messages.last().unwrap()).unwrap(),
+        }));
+    }
+
+    /// Субагент: изолированная сессия, та же модель, без task/навыков/SXP/.eml.
+    fn run_subagent(&mut self, args: &serde_json::Value, sink: &mut dyn FnMut(AgentEvent)) -> ToolResult {
+        let Some(prompt) = args.get("prompt").and_then(|v| v.as_str()) else {
+            return ToolResult::err("task: нужен параметр prompt");
+        };
+        let mut cfg = AgentConfig::new(self.cfg.workspace.clone());
+        cfg.max_turns = self.cfg.subagent_max_turns;
+        cfg.skills_dir = None;
+        cfg.sxp_dir = None;
+        cfg.eml_dir = None;
+        cfg.approve = false;
+        cfg.skill_auto_create = false;
+        let factory = Arc::clone(&self.factory);
+        let mut sub = match Agent::new(cfg, factory, sub_registry(), None) {
+            Ok(a) => a,
+            Err(e) => return ToolResult::err(format!("task: субагент не создан: {e}")),
+        };
+        // Субагент молчит: его события не шумят в основной стрим.
+        match sub.run(prompt, &mut |_| {}) {
+            Ok(outcome) => {
+                self.save_event(&serde_json::json!({
+                    "t": "subagent",
+                    "session": outcome.session_id,
+                    "done": outcome.done,
+                    "turns": outcome.turns,
+                    "final": outcome.final_text,
+                }));
+                if outcome.done {
+                    ToolResult::ok(format!("SUBAGENT: {}", outcome.final_text))
+                } else {
+                    ToolResult::err(format!(
+                        "SUBAGENT не завершил за {} ходов; частичный итог: {}",
+                        outcome.turns, outcome.final_text
+                    ))
+                }
+            }
+            Err(e) => ToolResult::err(format!("task: субагент упал: {e}")),
+        }
+    }
+}
+
+// ━━━━━━━━━━ SXP-мост ━━━━━━━━━━
+
+/// Инструмент-мост: внешний SXP-сервер как обычный инструмент реестра.
+/// Схема подтягивается лениво (первый вызов), invoke — через реестр.
+struct SxpBridgeTool {
+    server: String,
+    /// Полное имя инструмента в реестре агента: sxp_<сервер>_<инструмент>.
+    bridged: String,
+    tool: String,
+    summary: String,
+    reg: Arc<Mutex<SxpRegistry>>,
+}
+
+impl SxpBridgeTool {
+    fn new(server: &str, stub: sint_sxp::ToolStub, reg: Arc<Mutex<SxpRegistry>>) -> Self {
+        Self {
+            bridged: format!("sxp_{server}_{}", stub.name),
+            tool: stub.name,
+            summary: stub.summary,
+            server: server.to_string(),
+            reg,
+        }
+    }
+}
+
+impl Tool for SxpBridgeTool {
+    fn name(&self) -> &str {
+        &self.bridged
+    }
+
+    fn description(&self) -> &str {
+        &self.summary
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        // Ленивая схема: при первом её запросе тянем с сервера (только он
+        // попадёт в контекст — активация по требованию).
+        match self.reg.lock().expect("sxp lock").ensure_schema(&self.server, &self.tool) {
+            Ok(schema) => schema,
+            Err(_) => serde_json::json!({"type": "object"}),
+        }
+    }
+
+    fn run(&self, args: &serde_json::Value, _ctx: &ToolCtx) -> ToolResult {
+        match self.reg.lock().expect("sxp lock").invoke(&self.server, &self.tool, args) {
+            Ok(out) => ToolResult::ok(out),
+            Err(e) => ToolResult::err(format!("SXP {}/{}: {e}", self.server, self.tool)),
+        }
+    }
+}
+
+// ━━━━━━━━━━ реестры ━━━━━━━━━━
+
+/// Полный набор с task (субагенты).
+pub fn standard_registry() -> ToolRegistry {
+    let mut r = sint_tools::default_registry();
+    r.register(Box::new(TaskToolDef));
+    r
+}
+
+/// Набор субагента: без task (запрет вложенности) — остальные те же.
+pub fn sub_registry() -> ToolRegistry {
+    sint_tools::default_registry()
+}
+
+/// Декларация task для LLM; исполнение перехватывается в Agent::run.
+struct TaskToolDef;
+
+impl Tool for TaskToolDef {
+    fn name(&self) -> &str {
+        "task"
+    }
+    fn description(&self) -> &str {
+        "Делегировать подзадачу субагенту (изолированная сессия, те же инструменты без task). Вернёт итог."
+    }
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {"prompt": {"type": "string", "description": "Полное описание подзадачи"}},
+            "required": ["prompt"],
+            "additionalProperties": false,
+        })
+    }
+    fn run(&self, _args: &serde_json::Value, _ctx: &ToolCtx) -> ToolResult {
+        ToolResult::err("task исполняется агентом напрямую (это заглушка реестра)")
+    }
+}
+
+// ━━━━━━━━━━ сессии: список/чтение ━━━━━━━━━━
+
+/// Список сессий в каталоге (для `sint sessions` и webui).
+pub fn list_sessions(dir: &std::path::Path) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().map_or(false, |x| x == "jsonl"))
+        .collect();
+    paths.sort();
+    for p in paths {
+        let Ok(text) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let id = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let mut created = serde_json::json!(0);
+        let mut model = serde_json::json!(null);
+        let mut provider = serde_json::json!(null);
+        let mut turns = 0u64;
+        let mut tokens = 0u64;
+        let mut messages = 0usize;
+        let mut done = false;
+        for line in text.lines() {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            match v["t"].as_str() {
+                Some("meta") => {
+                    created = v["created"].clone();
+                    model = v["model"].clone();
+                    provider = v["provider"].clone();
+                }
+                Some("msg") => messages += 1,
+                Some("final") => {
+                    turns = v["turns"].as_u64().unwrap_or(turns);
+                    tokens = v["tokens"].as_u64().unwrap_or(tokens);
+                    done = v["done"].as_bool().unwrap_or(false);
+                }
+                _ => {}
+            }
+        }
+        out.push(serde_json::json!({
+            "id": id,
+            "created": created,
+            "model": model,
+            "provider": provider,
+            "turns": turns,
+            "tokens": tokens,
+            "messages": messages,
+            "done": done,
+        }));
+    }
+    out
+}
+
+/// Прочитать события сессии (для webui).
+pub fn read_session(dir: &std::path::Path, id: &str) -> Option<Vec<serde_json::Value>> {
+    let path = dir.join(format!("{id}.jsonl"));
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut evs = Vec::new();
+    for line in text.lines() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+            evs.push(v);
+        }
+    }
+    Some(evs)
+}
