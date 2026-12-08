@@ -3,9 +3,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use sint_agent::{Agent, AgentConfig, AgentEvent, AgentOutcome};
+use sint_agent::{Agent, AgentConfig, AgentEvent};
 use sint_llm::{MockProvider, MockTurn, Provider, ToolCall};
-use sint_skills::{save, Factory, Router, Skill};
+use sint_skills::{save, Router, Skill};
 
 fn factory_of(script: Vec<MockTurn>) -> sint_agent::ProviderFactory {
     Arc::new(move || Box::new(MockProvider::script(script.clone())) as Box<dyn Provider>)
@@ -274,7 +274,7 @@ fn undo_rolls_back_to_checkpoint_and_resume_applies_it() {
     assert_eq!(agent.session().messages.len(), len_before, "история откачена");
 
     // Событие undo в JSONL → resume восстанавливает откаченное состояние.
-    let mut resumed = Agent::resume(cfg(ws.path()), factory_of(HELLO_SCRIPT()), sint_agent::standard_registry(), None, &id).unwrap();
+    let resumed = Agent::resume(cfg(ws.path()), factory_of(HELLO_SCRIPT()), sint_agent::standard_registry(), None, &id).unwrap();
     assert_eq!(resumed.session().messages.len(), len_before, "resume применил undo");
 }
 
@@ -322,7 +322,7 @@ fn sxp_bridge_activates_only_enabled_servers() {
 
     // Включаем demo-сервер → инструменты появляются с префиксом sxp_.
     sint_sxp::Registry::enable(&sxp_dir, "mini", env!("CARGO_BIN_EXE_sxp-mini")).unwrap();
-    let mut agent2 = Agent::new(cfg(ws.path()), factory_of(HELLO_SCRIPT()), sint_agent::standard_registry(), None).unwrap();
+    let agent2 = Agent::new(cfg(ws.path()), factory_of(HELLO_SCRIPT()), sint_agent::standard_registry(), None).unwrap();
     let names: Vec<String> = agent2
         .sxp_registry()
         .unwrap()

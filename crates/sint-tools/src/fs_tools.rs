@@ -56,7 +56,7 @@ pub fn run_bash(cmd: &str, root: &std::path::Path, timeout_s: u64, max_output: u
         Err(e) => return ToolResult::err(format!("bash: не удалось запустить: {e}")),
     };
 
-    let mut out = String::new();
+    let _out = String::new();
     let mut so = child.stdout.take();
     let mut se = child.stderr.take();
     // Читаем трубы в отдельных потоках — ребёнок не блокируется на полном буфере.

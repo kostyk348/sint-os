@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use sint_eml::{Body, SintMessage, SintState, Vault, VaultError};
+use sint_eml::{SintState, Vault, VaultError};
 
 struct Doc {
     id: String,
@@ -193,7 +193,7 @@ fn patch_signature(brev_text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sint_eml::{Part, SintMessage};
+    use sint_eml::{Body, Part, SintMessage};
 
     fn now() -> u64 {
         std::time::SystemTime::now()

@@ -4,7 +4,7 @@
 //! tool-вызовы → блоки `tool_use`, результаты → пользовательские блоки
 //! `tool_result`. Стриминг — SSE-события `content_block_delta` и др.
 
-use super::{sse_data, ChatRequest, ChatResponse, CurlTransport, LlmError, Message, Provider, Role, StreamDelta, ToolCall, ToolDef, Usage};
+use super::{sse_data, ChatRequest, ChatResponse, CurlTransport, LlmError, Provider, Role, StreamDelta, ToolCall, ToolDef, Usage};
 use serde_json::{json, Value};
 
 pub struct AnthropicProvider {
@@ -352,6 +352,7 @@ impl Provider for AnthropicProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Message;
 
     #[test]
     fn messages_shape() {

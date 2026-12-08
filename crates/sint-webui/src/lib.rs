@@ -10,7 +10,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 
 use api::ServeCtx;
-use sint_eml::{Body, SintMessage, SintState, Vault};
+use sint_eml::{Body, SintState, Vault};
 
 const INDEX_HTML: &str = include_str!("index.html");
 
@@ -333,6 +333,7 @@ fn raw_json(vault: &Vault, n: usize) -> (u16, &'static str, Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sint_eml::SintMessage;
     use sint_eml::Part;
 
     fn make_vault(base: &Path) {
@@ -472,7 +473,7 @@ mod tests {
         assert!(body.contains("\"sessions\""), "{body}");
 
         // ━━ API v1: статус, навыки (пусто), чат mock-провайдером ━━
-        let (st, body) = get("/api/v1/status");
+        let (_st, body) = get("/api/v1/status");
         assert_eq!(st, 200);
         assert!(body.contains("sint-api/v1"), "{body}");
 
@@ -483,7 +484,7 @@ mod tests {
         assert_eq!(st, 200, "чат mock-провайдером должен отвечать 200");
 
         // ━━ боты: засев → список → upsert → чат с ботом → удаление ━━
-        let (st, body) = get("/api/v1/bots");
+        let (_st, body) = get("/api/v1/bots");
         assert_eq!(st, 200);
         assert!(body.contains("Разработчик"), "засев дефолтов: {body}");
 
@@ -492,7 +493,7 @@ mod tests {
             r##"{"name":"Бета","system":"Ты бот-ревизор.","color":"#3fb950","max_turns":8}"##,
         );
         assert_eq!(st, 200, "создание бота");
-        let (st, body) = get("/api/v1/bots");
+        let (_st, body) = get("/api/v1/bots");
         assert!(body.contains("Бета"), "{body}");
 
         // чат с ботом: mock-провайдер, профиль применён
@@ -504,7 +505,7 @@ mod tests {
         let (st, body) = post("/api/v1/chat", r#"{"task":"x","bot":"Несуществующий"}"#);
         assert_eq!(st, 404, "{body}");
 
-        let (st, body) = get("/api/v1/status");
+        let (_st, body) = get("/api/v1/status");
         assert!(body.contains("\"version\""), "версия в статусе: {body}");
 
         let (st, body) = delete_req("/api/v1/bots?name=%D0%91%D0%B5%D1%82%D0%B0");

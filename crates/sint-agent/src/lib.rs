@@ -26,7 +26,6 @@ use sint_llm::{ChatRequest, LlmError, Message, Provider, StreamDelta, Usage};
 use sint_skills::{allowed_tools, system_block, Factory, Match, Router};
 use sint_sxp::Registry as SxpRegistry;
 use sint_tools::{run_contract_oracle, Tool, ToolCtx, ToolRegistry, ToolResult};
-use tempfile::tempdir;
 
 /// Инструменты, требующие подтверждения оператора (approval-слой).
 const APPROVABLE: &[&str] = &["bash", "write_file", "edit_file"];
@@ -337,7 +336,7 @@ impl Agent {
             },
             _ => None,
         };
-        let mut agent = Agent {
+        let agent = Agent {
             cfg,
             factory,
             provider,
@@ -802,7 +801,7 @@ impl Agent {
     }
 
     /// Субагент: изолированная сессия, та же модель, без task/навыков/SXP/.eml.
-    fn run_subagent(&mut self, args: &serde_json::Value, sink: &mut dyn FnMut(AgentEvent)) -> ToolResult {
+    fn run_subagent(&mut self, args: &serde_json::Value, _sink: &mut dyn FnMut(AgentEvent)) -> ToolResult {
         let Some(prompt) = args.get("prompt").and_then(|v| v.as_str()) else {
             return ToolResult::err("task: нужен параметр prompt");
         };

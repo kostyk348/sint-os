@@ -121,6 +121,9 @@ impl From<VaultError> for EngineError {
     }
 }
 
+// Поля output/tokens_used заполняются для отладки дампом, но не читаются
+// в пайплайне — пускаем сознательно.
+#[allow(dead_code)]
 struct CandEval {
     output: ActorOutput,
     brev_raw: Option<String>,

@@ -1,7 +1,7 @@
 //! glob / grep — поиск по workspace: обход пропускает .git, target,
 //! node_modules и т.п.; grep — на regex-крейте, с лимитом результатов.
 
-use crate::{arg_str, arg_usize, obj_schema, skip_dir, walk_rel, Tool, ToolCtx, ToolResult};
+use crate::{arg_str, arg_usize, obj_schema, walk_rel, Tool, ToolCtx, ToolResult};
 use serde_json::{json, Value};
 use std::path::Path;
 

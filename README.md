@@ -1,4 +1,4 @@
-# SINT-OS — Spec2Artifact Runtime v0.3
+# SINT-OS — Spec2Artifact Runtime v1.2
 
 Детерминированный агентский харнесс уровня Pi/Hermes **с полной экосистемой**:
 агентный цикл с tool-calling и сессиями, **живой чат в GUI**, **API v1 с
@@ -26,9 +26,9 @@
 `<canvas>`, ни одного polling-цикла. Холст: screen = world·z + (x, y),
 координаты клампятся к ±2^53 (i64-диапазон).
 
-## Матрица фич vs Pi / Hermes (v0.3)
+## Матрица фич vs Pi / Hermes (v1.2)
 
-| Возможность | SINT-OS v0.3 | Pi | Hermes |
+| Возможность | SINT-OS v1.2 | Pi | Hermes |
 |---|---|---|---|
 | Мультипровайдерный LLM API | ✅ OpenAI/Anthropic/local/mock + keystore (`sint login`) | ✅ | ✅ |
 | Tool-calling + стриминг | ✅ (терминал, GUI, API, RPC) | ✅ | ✅ |
@@ -66,8 +66,9 @@ sint chat --provider local://qwen@http://127.0.0.1:8080/v1 --approve
 # REPL: /help /tools /tokens /skills /undo /retry /compress /quit
 
 # Сервер: инспектор + GUI-чат + API v1 + подписки
-sint serve --vault demo-vault --sessions ws/.sint/sessions --workspace ws \
+sint serve --vault demo-vault --workspace ws \
            --provider mock://demo --keys .sint/api-keys.json --addr 127.0.0.1:8787
+#   сессии по умолчанию — ws/.sint/sessions (видны в GUI сразу);
 #   GET  /api/v1/status|sessions|skills|sxp|usage|keys
 #   POST /api/v1/chat {"task":...,"session":...}   — NDJSON-стриминг событий
 #   POST /api/v1/skills {"name","enabled"}  ·  /api/v1/sxp {"name","cmd"}
@@ -83,8 +84,10 @@ sint skills list|enable|disable|doctor|prune
 sint pkg add ./my-pack          # или git-URL
 sint pkg list
 
-# GUI v4.1: бесконечный холст — окна/сессии/боты (панорама фоном,
+# GUI v4.2: бесконечный холст — окна/сессии/боты (панорама фоном,
 # Ctrl+колесо — зум к курсору 0.15–4x, мини-карта, ⤢ показать всё)
+# Ctrl+K — переключатель окон, F1 — справка по хоткеям, Enter — отправка в чате,
+# ■ — прервать стриминг, ⧉ — скопировать ответ
 sint serve --vault demo-vault --workspace ./ws --provider mock://demo
 #  → http://127.0.0.1:8787: чаты в окнах на холсте, боты-профили, сессии
 
@@ -104,6 +107,21 @@ sint demo --vault demo-vault
 [SKILLS.md](SKILLS.md) — навыки и экономика инъекций;
 [SXP.md](SXP.md) — протокол внешних инструментов vs MCP;
 [BREV.md](BREV.md) — сверка семантики BREV с референсом и два профиля языка.
+
+## ⬇ Скачать v1.2.0
+
+Готовые бинарники — в [**Releases**](https://github.com/kostyk348/sint-os/releases/latest):
+каждый тег `v*` собирается GitHub Actions (release-профиль, LTO thin) на четырёх раннерах.
+
+| Платформа | Архив |
+|---|---|
+| **Windows** x64 | `sint-v*-x86_64-pc-windows-msvc.zip` |
+| **Linux** x64 | `sint-v*-x86_64-unknown-linux-gnu.tar.gz` |
+| **Linux** arm64 | `sint-v*-aarch64-unknown-linux-gnu.tar.gz` |
+| **macOS** Apple Silicon | `sint-v*-aarch64-apple-darwin.zip` (Intel — сборка из исходников) |
+
+В архиве: `sint` (CLI + GUI-сервер), `sxp-demo` (демо SXP-серверы), README; рядом — файл `.sha256`.
+Кросс-платформенная сборка проверяется CI (`build-smoke`: Windows/Linux/macOS) на каждый пуш.
 
 ## Архитектура (15 крейтов)
 
