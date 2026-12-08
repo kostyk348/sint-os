@@ -68,6 +68,8 @@ sint chat --provider local://qwen@http://127.0.0.1:8080/v1 --approve
 # Сервер: инспектор + GUI-чат + API v1 + подписки
 sint serve --vault demo-vault --workspace ws \
            --provider mock://demo --keys .sint/api-keys.json --addr 127.0.0.1:8787
+#   desktop-режим: GUI сам открывается в браузере по готовности сервера
+#   (start/open/xdg-open); --no-open — выключить автооткрытие
 #   сессии по умолчанию — ws/.sint/sessions (видны в GUI сразу);
 #   GET  /api/v1/status|sessions|skills|sxp|usage|keys
 #   POST /api/v1/chat {"task":...,"session":...}   — NDJSON-стриминг событий
