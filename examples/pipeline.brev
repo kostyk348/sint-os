@@ -1,0 +1,12 @@
+# Конвейеры и записи: R5 (значение последним), R6 (_ → лямбда), R7
+# (операторы — функции add/sub/…), R8 (запятая — шум).
+sq(x) = x * x.
+even?(x) = 0 = x % 2.
+
+record Task(id done).
+t = Task(1 false).
+
+total = range(0 10) | filter(even?) | map(sq) | reduce(add 0).
+println("сумма квадратов чётных:", total).
+println("задача:", t:id, "выполнена:", t:done).
+println(format("{} + {} = {}" 2 3 5)).

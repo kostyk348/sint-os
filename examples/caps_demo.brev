@@ -1,0 +1,8 @@
+# Капабилити-гейт: эффекты только после объявления caps.
+# Без caps(:fs) любой read/write даёт E-CAP, который не ловится attempt.
+caps(:fs).
+
+content = read("/etc/hostname").
+println("имя хоста прочитано, байт:", len(content)).
+write("/tmp/sint-brev-caps-demo.out", "проверка write\n").
+println("write выполнен").
