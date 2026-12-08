@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Кеш зависимостей
+        uses: Swatinem/rust-cache@v2
+      - name: Сборка
+        run: cargo build --workspace --all-targets
+      - name: Тесты (весь воркспейс)
+        run: cargo test --workspace
+      - name: Примеры BREV (детерминированные, без сети)
+        run: |
+          cargo run -p sint-cli --quiet -- brev run examples/factorial.brev
+          cargo run -p sint-cli --quiet -- brev run examples/pipeline.brev
+          cargo run -p sint-cli --quiet -- brev check examples/caps_demo.brev
+      - name: E2E CLI (mock-провайдер, навыки, пакеты)
+        run: |
+          cargo build -p sint-cli -p sint-sxp
+          TMP=$(mktemp -d)
+          ./target/debug/sint exec --mock --workspace "$TMP/ws" --quiet "создай и исполни hello.py"
+          test -f "$TMP/ws/hello.py"
+          test -d "$TMP/ws/.sint/skills"
+
+  fmt-lint:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Clippy (некритично на 0.x)
+        run: cargo clippy --workspace --all-targets -- -A warnings
