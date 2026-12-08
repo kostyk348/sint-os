@@ -6,6 +6,17 @@
 навыков** и **SXP — свой протокол внешних инструментов вместо MCP** (0 токенов
 в idle) — поверх иммутабельного `.eml`-хранилища (mime-os).
 
+## Скриншоты
+
+![Живой чат с агентом: навык pytest-fix активирован роутером (инъекция 35 ток.), whitelist-гейт, стриминг tool-вызовов](docs/screenshots/02-chat-streaming.png)
+![Прогоны: .eml-инспектор с BLAKE3-цепочкой SPEC→DRAFT→ORACLE_CHECK→HOMEO_RESET](docs/screenshots/01-runs-inspector.png)
+![Навыки: библиотека + живая проверка роутера](docs/screenshots/03-skills.png)
+![SXP-серверы: fingerprint-кеш, компактные манифесты](docs/screenshots/04-sxp.png)
+![Сессии агента: JSONL-события с навыками и субагентами](docs/screenshots/06-sessions.png)
+![Терминал: BREV-clause — факториал, пайплайн, E-CAP и E-FUEL](docs/screenshots/07-brev-clause.png)
+![Терминал: exec + skills list — авто-создание навыка из успешной задачи](docs/screenshots/08-cli-agent.png)
+![Терминал: пакеты, RPC, API v1 (чат/навык/ledger)](docs/screenshots/09-ecosystem.png)
+
 ## Матрица фич vs Pi / Hermes (v0.3)
 
 | Возможность | SINT-OS v0.3 | Pi | Hermes |
