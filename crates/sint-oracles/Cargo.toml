@@ -1,0 +1,13 @@
+[package]
+name = "sint-oracles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Oracle Sieve: ступенчатая проверка от быстрых к тяжёлым с остановкой на первом провале"
+
+[dependencies]
+sint-brev.workspace = true
+sint-contracts.workspace = true
+sint-homeo.workspace = true
+serde_json.workspace = true

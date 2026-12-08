@@ -1,0 +1,52 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/sint-brev",
+    "crates/sint-eml",
+    "crates/sint-contracts",
+    "crates/sint-homeo",
+    "crates/sint-slicer",
+    "crates/sint-actors",
+    "crates/sint-oracles",
+    "crates/sint-engine",
+    "crates/sint-llm",
+    "crates/sint-tools",
+    "crates/sint-skills",
+    "crates/sint-sxp",
+    "crates/sint-agent",
+    "crates/sint-webui",
+    "crates/sint-cli",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+authors = ["kostyk348"]
+
+[workspace.dependencies]
+sint-brev = { path = "crates/sint-brev" }
+sint-eml = { path = "crates/sint-eml" }
+sint-contracts = { path = "crates/sint-contracts" }
+sint-homeo = { path = "crates/sint-homeo" }
+sint-slicer = { path = "crates/sint-slicer" }
+sint-actors = { path = "crates/sint-actors" }
+sint-oracles = { path = "crates/sint-oracles" }
+sint-engine = { path = "crates/sint-engine" }
+sint-llm = { path = "crates/sint-llm" }
+sint-tools = { path = "crates/sint-tools" }
+sint-agent = { path = "crates/sint-agent" }
+sint-skills = { path = "crates/sint-skills" }
+sint-sxp = { path = "crates/sint-sxp" }
+sint-webui = { path = "crates/sint-webui" }
+blake3 = { version = "1.5", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+tempfile = "3"
+regex = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

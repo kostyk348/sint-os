@@ -1,0 +1,11 @@
+[package]
+name = "sint-contracts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Модель контрактов UGS/ACP: цель, инварианты, оракулы, бюджет, план воркеров"
+
+[dependencies]
+sint-brev.workspace = true
+serde.workspace = true

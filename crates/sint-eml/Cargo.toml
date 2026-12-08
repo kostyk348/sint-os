@@ -1,0 +1,15 @@
+[package]
+name = "sint-eml"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Иммутабельное .eml-хранилище (mime-os) с BLAKE3-цепочкой провенанса"
+
+[dependencies]
+blake3.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

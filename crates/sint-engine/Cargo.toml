@@ -1,0 +1,19 @@
+[package]
+name = "sint-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "EAFAR: асинхронный конечный автомат SPEC→DRAFT→ORACLE_CHECK→HOMEO_RESET→…→ACCEPTED"
+
+[dependencies]
+sint-brev.workspace = true
+sint-eml.workspace = true
+sint-contracts.workspace = true
+sint-homeo.workspace = true
+sint-slicer.workspace = true
+sint-actors.workspace = true
+sint-oracles.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+blake3.workspace = true

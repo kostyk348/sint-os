@@ -1,0 +1,10 @@
+[package]
+name = "sint-brev"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "BREV: компактный S-выражений формат сообщений и патчей SINT-OS"
+
+[dependencies]
+serde_json.workspace = true
