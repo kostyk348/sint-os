@@ -1067,6 +1067,15 @@ function openBotsWindow() {
       </div>`,
     onShown: renderBots,
   });
+  // «＋ Новый бот» внутри окна: у топбарной кнопки обработчик есть, у этой
+  // раньше не было — клик молча ничего не делал (живой баг из жалобы
+  // «бот не добавляется»). Защита от повторного биндинга при повторном
+  // открытии окна: createWindow возвращает существующее.
+  const addBtn = $('[data-act=add]', w.el);
+  if (addBtn && !addBtn.dataset.bound) {
+    addBtn.dataset.bound = '1';
+    addBtn.addEventListener('click', () => botForm(w, null));
+  }
   return w;
 }
 
@@ -1669,8 +1678,8 @@ async function renderKeysCfg(w) {
         <td>${esc(k.plan)}</td>
         <td><div class="hint num">${k.tokens_used} / ${k.tokens_limit}</div>${bar(k.tokens_used, k.tokens_limit)}</td>
         <td style="white-space:nowrap">
-          <button class="btn" data-act="cycle-plan" data-key="${esc(k.key)}" data-plan="${esc(k.plan)}" title="сменить тариф">план →</button>
-          <button class="btn danger" data-act="revoke" data-key="${esc(k.key)}">отозвать</button>
+          <button class="btn" data-act="cycle-plan" data-key="${esc(k.id || k.key)}" data-plan="${esc(k.plan)}" title="сменить тариф">план →</button>
+          <button class="btn danger" data-act="revoke" data-key="${esc(k.id || k.key)}">отозвать</button>
         </td></tr>`).join('')}
       </tbody></table>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px">

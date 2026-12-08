@@ -40,10 +40,20 @@ pub struct ServeCtx {
 
 #[derive(Clone, Debug)]
 pub struct ApiKey {
+    /// Стабильный не-секретный id (12 hex из blake3 ключа): GUI видит только
+    /// маску, а менять план/отзывать по маске нельзя — управляются по id.
+    /// Полный ключ владельцем тоже принимается (CLI-совместимость).
+    pub id: String,
     pub key: String,
     pub plan: String,
     pub tokens_limit: u64,
     pub tokens_used: u64,
+}
+
+/// id = первые 12 hex blake3(полный ключ): не секрет, восстановить ключ нельзя.
+fn key_id(key: &str) -> String {
+    let h = blake3::hash(key.as_bytes()).to_hex();
+    h.to_string()[..12].to_string()
 }
 
 pub const PLAN_LIMITS: &[(&str, u64)] = &[("free", 50_000), ("pro", 1_000_000), ("team", 10_000_000)];
@@ -96,8 +106,10 @@ impl ApiKeys {
         };
         for k in v["keys"].as_array().cloned().unwrap_or_default() {
             let plan = k["plan"].as_str().unwrap_or("free").to_string();
+            let key = k["key"].as_str().unwrap_or_default().to_string();
             out.keys.push(ApiKey {
-                key: k["key"].as_str().unwrap_or_default().to_string(),
+                id: k["id"].as_str().map(str::to_string).unwrap_or_else(|| key_id(&key)),
+                key,
                 plan: plan.clone(),
                 tokens_limit: k["tokens_limit"].as_u64().unwrap_or_else(|| plan_limit(&plan)),
                 tokens_used: k["tokens_used"].as_u64().unwrap_or(0),
@@ -111,7 +123,7 @@ impl ApiKeys {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         let v = json!({"keys": self.keys.iter().map(|k| json!({
-            "key": k.key, "plan": k.plan,
+            "id": k.id, "key": k.key, "plan": k.plan,
             "tokens_limit": k.tokens_limit, "tokens_used": k.tokens_used,
         })).collect::<Vec<_>>()});
         std::fs::write(path, v.to_string()).map_err(|e| e.to_string())
@@ -122,6 +134,7 @@ impl ApiKeys {
         let mut raw = format!("sk-sint-{:x}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64);
         raw.truncate(38);
         let k = ApiKey {
+            id: key_id(&raw),
             key: raw,
             plan: plan.to_string(),
             tokens_limit: plan_limit(plan),
@@ -639,7 +652,7 @@ pub fn handle<W: std::io::Write>(
                 "source": if ctx.keys_file.is_some() { "cli" } else { "auto" },
                 "file": kf.display().to_string(),
                 "keys": ks.keys.iter().map(|k| json!({
-                    "key": mask(&k.key), "plan": k.plan,
+                    "id": k.id, "key": mask(&k.key), "plan": k.plan,
                     "tokens_limit": k.tokens_limit, "tokens_used": k.tokens_used,
                 })).collect::<Vec<_>>(),
             })))
@@ -671,11 +684,12 @@ pub fn handle<W: std::io::Write>(
             };
             let key = query_param("key").unwrap_or_default();
             if key.is_empty() {
-                return Some(err(400, "нужен ?key= (полный ключ)"));
+                return Some(err(400, "нужен ?key= — полный ключ или его id"));
             }
             let mut ks = ApiKeys::load(&kf);
             let before = ks.keys.len();
-            ks.keys.retain(|k| k.key != key);
+            // идентифицируем полным ключом или стабильным id (GUI знает id)
+            ks.keys.retain(|k| k.key != key && k.id != key);
             if ks.keys.len() == before {
                 return Some(err(404, "ключ не найден"));
             }
@@ -701,7 +715,7 @@ pub fn handle<W: std::io::Write>(
             let mut ks = ApiKeys::load(&kf);
             let mut found = false;
             for k in ks.keys.iter_mut() {
-                if k.key == key {
+                if k.key == key || k.id == key {
                     k.plan = plan.to_string();
                     k.tokens_limit = limit;
                     found = true;
@@ -899,12 +913,20 @@ mod tests {
         assert_eq!(v["source"], json!("auto"));
         assert_eq!(v["keys"].as_array().unwrap().len(), 1);
         assert!(v["keys"][0]["key"].as_str().unwrap().contains('…'), "ключ маскируется");
+        let kid = v["keys"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(kid.len(), 12, "стабильный id из blake3");
+        assert!(!kid.starts_with("sk-sin"), "id — не ключ");
         // смена плана: лимит пересчитан, расход 0
-        let (st, v) = call_auth(&ctx, "POST", "/keys/plan", json!({"key": full, "plan": "team"}), Some(&bearer));
+        // GUI управляет по id (маску шлать нельзя — она не идентифицирует)
+        let (st, v) = call_auth(&ctx, "POST", "/keys/plan", json!({"key": kid, "plan": "team"}), Some(&bearer));
         assert_eq!(st, 200, "{v}");
         assert_eq!(v["tokens_limit"], 10_000_000);
-        // отозвать (под своим же Bearer)
-        let (st, v) = call_auth(&ctx, "DELETE", &format!("/keys?key={full}"), json!({}), Some(&bearer));
+        // полный ключ тоже принимается (CLI-совместимость)
+        let (st, v) = call_auth(&ctx, "POST", "/keys/plan", json!({"key": full, "plan": "free"}), Some(&bearer));
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["tokens_limit"], 50_000);
+        // отозвать по id (под своим же Bearer)
+        let (st, v) = call_auth(&ctx, "DELETE", &format!("/keys?key={kid}"), json!({}), Some(&bearer));
         assert_eq!(st, 200, "{v}");
         // файл пуст → сервер вернулся в локальный режим, а не заперся навсегда
         let (st, v) = call(&ctx, "GET", "/keys", json!({}));

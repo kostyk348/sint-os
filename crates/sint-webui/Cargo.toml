@@ -13,3 +13,6 @@ sint-llm.workspace = true
 sint-skills.workspace = true
 sint-sxp.workspace = true
 serde_json.workspace = true
+# id ключей подписок: стабильный не-секретный идентификатор для управления
+# из GUI (GUI видит только маску ключа — менять план/отзывать по маске нельзя).
+blake3.workspace = true
