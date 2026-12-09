@@ -110,10 +110,7 @@ fn sessions_listed_after_exec() {
             "задача",
         ],
     );
-    let (code, stdout) = run_sint(
-        ws.path(),
-        &["sessions", "--dir", ".sint/sessions"],
-    );
+    let (code, stdout) = run_sint(ws.path(), &["sessions", "--dir", ".sint/sessions"]);
     assert_eq!(code, 0);
     assert!(stdout.contains("mock:scripted"), "{stdout}");
     assert!(stdout.contains("токенов"), "{stdout}");

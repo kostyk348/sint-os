@@ -14,10 +14,18 @@ pub struct MockTurn {
 
 impl MockTurn {
     pub fn reply(content: impl Into<String>) -> Self {
-        Self { content: content.into(), tool_calls: vec![], usage: None }
+        Self {
+            content: content.into(),
+            tool_calls: vec![],
+            usage: None,
+        }
     }
     pub fn calls(content: impl Into<String>, tool_calls: Vec<ToolCall>) -> Self {
-        Self { content: content.into(), tool_calls, usage: None }
+        Self {
+            content: content.into(),
+            tool_calls,
+            usage: None,
+        }
     }
 }
 
@@ -44,7 +52,10 @@ fn demo_call(name: &str, arguments: &str) -> ToolCall {
 
 impl MockProvider {
     pub fn script(turns: impl IntoIterator<Item = MockTurn>) -> Self {
-        Self { script: turns.into_iter().collect(), tokens: 0 }
+        Self {
+            script: turns.into_iter().collect(),
+            tokens: 0,
+        }
     }
 
     /// Демонстрационный сценарий: пишет hello.py, исполняет его, завершает.
@@ -94,12 +105,18 @@ impl Provider for MockProvider {
             ));
         };
         if !turn.content.is_empty() {
-            on_delta(StreamDelta { text: Some(turn.content.clone()) });
+            on_delta(StreamDelta {
+                text: Some(turn.content.clone()),
+            });
         }
         let usage = turn.usage.unwrap_or_else(|| Usage {
             input_tokens: 20,
             output_tokens: (turn.content.len() as u64 / 4).max(8)
-                + turn.tool_calls.iter().map(|c| c.arguments.len() as u64 / 4).sum::<u64>(),
+                + turn
+                    .tool_calls
+                    .iter()
+                    .map(|c| c.arguments.len() as u64 / 4)
+                    .sum::<u64>(),
         });
         self.tokens += usage.total();
         let has_calls = !turn.tool_calls.is_empty();
@@ -107,7 +124,11 @@ impl Provider for MockProvider {
             content: turn.content,
             tool_calls: turn.tool_calls,
             usage: Some(usage),
-            finish_reason: Some(if has_calls { "tool_calls".into() } else { "stop".into() }),
+            finish_reason: Some(if has_calls {
+                "tool_calls".into()
+            } else {
+                "stop".into()
+            }),
             model: "scripted".into(),
         })
     }
@@ -125,7 +146,10 @@ mod tests {
         let mut p = MockProvider::script(MockProvider::demo());
         let mut got = Vec::new();
         let r1 = p.chat_stream(&ChatRequest::default(), &mut |d| got.push(d.text.unwrap()));
-        assert_eq!(got, vec!["Создаю hello.py и затем выполню его.".to_string()]);
+        assert_eq!(
+            got,
+            vec!["Создаю hello.py и затем выполню его.".to_string()]
+        );
         assert_eq!(r1.unwrap().tool_calls[0].name, "write_file");
         let r2 = p.chat_stream(&ChatRequest::default(), &mut |_| {});
         assert_eq!(r2.unwrap().tool_calls[0].name, "bash");

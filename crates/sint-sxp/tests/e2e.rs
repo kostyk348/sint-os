@@ -18,11 +18,17 @@ fn client_talks_to_demo_server() {
     assert_eq!(schema["required"][0], "a");
 
     // Вызовы.
-    let r = c.invoke("calc", &serde_json::json!({"a": 6, "b": 7, "op": "*"})).unwrap();
+    let r = c
+        .invoke("calc", &serde_json::json!({"a": 6, "b": 7, "op": "*"}))
+        .unwrap();
     assert!(r.contains("42"), "{r}");
-    let r = c.invoke("hash", &serde_json::json!({"text": "sint"})).unwrap();
+    let r = c
+        .invoke("hash", &serde_json::json!({"text": "sint"}))
+        .unwrap();
     assert!(r.contains("hex"), "{r}");
-    let err = c.invoke("calc", &serde_json::json!({"a": 1, "b": 2, "op": "/"})).unwrap_err();
+    let err = c
+        .invoke("calc", &serde_json::json!({"a": 1, "b": 2, "op": "/"}))
+        .unwrap_err();
     assert!(err.contains("неизвестная op"));
     c.shutdown();
 }
@@ -33,9 +39,7 @@ fn registry_caches_manifest_and_pulls_schemas_lazily() {
     let mut reg = Registry::load(dir.path().join("sxp"));
 
     // Подключение: манифест получен и закеширован с fingerprint'ом.
-    let tools = reg
-        .connect("demo", env!("CARGO_BIN_EXE_sxp-demo"))
-        .unwrap();
+    let tools = reg.connect("demo", env!("CARGO_BIN_EXE_sxp-demo")).unwrap();
     assert_eq!(tools.len(), 3);
 
     // Перезагрузка реестра из кеша: сервер и fingerprint на месте.
@@ -53,13 +57,20 @@ fn registry_caches_manifest_and_pulls_schemas_lazily() {
 
     // Стоимость активации = только выданные схемы, не весь манифест.
     let cost = reg3.servers["demo"].active_tokens(&["calc".to_string()]);
-    assert!(cost > 0 && cost < 120, "схема одного инструмента компактна: {cost}");
+    assert!(
+        cost > 0 && cost < 120,
+        "схема одного инструмента компактна: {cost}"
+    );
     let idle = reg3.servers["demo"].active_tokens(&Vec::<String>::new());
     assert_eq!(idle, 0);
 
     // Invoke через реестр (сервер спавнится на вызов и гасится).
     let r = Registry::load(dir.path().join("sxp"))
-        .invoke("demo", "calc", &serde_json::json!({"a": 2, "b": 3, "op": "+"}))
+        .invoke(
+            "demo",
+            "calc",
+            &serde_json::json!({"a": 2, "b": 3, "op": "+"}),
+        )
         .unwrap();
     assert!(r.contains("5"), "{r}");
 }

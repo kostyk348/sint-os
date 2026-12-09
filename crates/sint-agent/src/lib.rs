@@ -104,7 +104,11 @@ pub enum AgentEvent {
     /// Модель запросила инструмент.
     ToolCall { name: String, arguments: String },
     /// Инструмент вернул результат.
-    ToolResult { name: String, ok: bool, output: String },
+    ToolResult {
+        name: String,
+        ok: bool,
+        output: String,
+    },
     /// Роутер активировал навык (экономика инъекции видна явно).
     SkillMatched { name: String, injected_tokens: u64 },
     /// Запрошено подтверждение (approval-слой).
@@ -315,7 +319,11 @@ impl Agent {
                     match connected {
                         Ok(tools) => {
                             for stub in tools {
-                                registry.register(Box::new(SxpBridgeTool::new(&name, stub, Arc::clone(&reg))));
+                                registry.register(Box::new(SxpBridgeTool::new(
+                                    &name,
+                                    stub,
+                                    Arc::clone(&reg),
+                                )));
                             }
                         }
                         Err(e) => eprintln!("[sint] SXP-сервер «{name}» недоступен: {e}"),
@@ -379,8 +387,15 @@ impl Agent {
     }
 
     fn save_event(&self, ev: &serde_json::Value) {
-        let path = self.cfg.sessions_dir.join(format!("{}.jsonl", self.session.id));
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let path = self
+            .cfg
+            .sessions_dir
+            .join(format!("{}.jsonl", self.session.id));
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
             use std::io::Write as _;
             let _ = writeln!(f, "{ev}");
         }
@@ -538,7 +553,10 @@ impl Agent {
         }));
         self.eml_emit(
             SintState::Spec,
-            &format!("задача агента: {}", user_prompt.chars().take(500).collect::<String>()),
+            &format!(
+                "задача агента: {}",
+                user_prompt.chars().take(500).collect::<String>()
+            ),
             None,
         );
 
@@ -580,15 +598,14 @@ impl Agent {
                 };
                 provider.chat_stream(&req, &mut on_delta)?
             };
-            let usage = resp
-                .usage
-                .unwrap_or_else(|| Usage::estimate(&resp.content));
+            let usage = resp.usage.unwrap_or_else(|| Usage::estimate(&resp.content));
             self.session.tokens += usage.total();
 
             let calls = resp.tool_calls.clone();
-            self.session
-                .messages
-                .push(Message::assistant_with_calls(resp.content.clone(), calls.clone()));
+            self.session.messages.push(Message::assistant_with_calls(
+                resp.content.clone(),
+                calls.clone(),
+            ));
             self.save_event(&serde_json::json!({
                 "t": "msg",
                 "message": serde_json::to_value(self.session.messages.last().unwrap()).unwrap(),
@@ -613,7 +630,9 @@ impl Agent {
                         Err(e) => (serde_json::json!({}), Some(e.to_string())),
                     };
                 // Approval-слой: изменяющие и внешние инструменты требуют да/нет.
-                if self.cfg.approve && (APPROVABLE.contains(&tc.name.as_str()) || tc.name.starts_with("sxp_")) {
+                if self.cfg.approve
+                    && (APPROVABLE.contains(&tc.name.as_str()) || tc.name.starts_with("sxp_"))
+                {
                     sink(AgentEvent::ApprovalRequested {
                         name: tc.name.clone(),
                         arguments: tc.arguments.clone(),
@@ -703,14 +722,21 @@ impl Agent {
                 self.session.id, turn, self.session.tokens
             )
         } else {
-            format!("сессия {} завершена, но оракул контракта провален", self.session.id)
+            format!(
+                "сессия {} завершена, но оракул контракта провален",
+                self.session.id
+            )
         };
         let artifact = self
             .contract
             .as_ref()
             .and_then(|c| std::fs::read_to_string(self.cfg.workspace.join(&c.artifact.path)).ok());
         self.eml_emit(
-            if success { SintState::Accepted } else { SintState::Rejected },
+            if success {
+                SintState::Accepted
+            } else {
+                SintState::Rejected
+            },
             &note,
             artifact.as_deref().filter(|_| success),
         );
@@ -804,7 +830,11 @@ impl Agent {
     }
 
     /// Субагент: изолированная сессия, та же модель, без task/навыков/SXP/.eml.
-    fn run_subagent(&mut self, args: &serde_json::Value, _sink: &mut dyn FnMut(AgentEvent)) -> ToolResult {
+    fn run_subagent(
+        &mut self,
+        args: &serde_json::Value,
+        _sink: &mut dyn FnMut(AgentEvent),
+    ) -> ToolResult {
         let Some(prompt) = args.get("prompt").and_then(|v| v.as_str()) else {
             return ToolResult::err("task: нужен параметр prompt");
         };
@@ -881,14 +911,24 @@ impl Tool for SxpBridgeTool {
     fn parameters(&self) -> serde_json::Value {
         // Ленивая схема: при первом её запросе тянем с сервера (только он
         // попадёт в контекст — активация по требованию).
-        match self.reg.lock().expect("sxp lock").ensure_schema(&self.server, &self.tool) {
+        match self
+            .reg
+            .lock()
+            .expect("sxp lock")
+            .ensure_schema(&self.server, &self.tool)
+        {
             Ok(schema) => schema,
             Err(_) => serde_json::json!({"type": "object"}),
         }
     }
 
     fn run(&self, args: &serde_json::Value, _ctx: &ToolCtx) -> ToolResult {
-        match self.reg.lock().expect("sxp lock").invoke(&self.server, &self.tool, args) {
+        match self
+            .reg
+            .lock()
+            .expect("sxp lock")
+            .invoke(&self.server, &self.tool, args)
+        {
             Ok(out) => ToolResult::ok(out),
             Err(e) => ToolResult::err(format!("SXP {}/{}: {e}", self.server, self.tool)),
         }
@@ -950,7 +990,11 @@ pub fn list_sessions(dir: &std::path::Path) -> Vec<serde_json::Value> {
         let Ok(text) = std::fs::read_to_string(&p) else {
             continue;
         };
-        let id = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let id = p
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         let mut created = serde_json::json!(0);
         let mut model = serde_json::json!(null);
         let mut provider = serde_json::json!(null);

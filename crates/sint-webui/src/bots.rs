@@ -46,7 +46,11 @@ impl Bot {
             provider: v["provider"].as_str().map(str::to_string),
             skills: v["skills"]
                 .as_array()
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
                 .unwrap_or_default(),
             max_turns: v["max_turns"].as_u64().unwrap_or(24) as u32,
             budget_tokens: v["budget_tokens"].as_u64().unwrap_or(0),
@@ -195,7 +199,13 @@ mod tests {
         upsert(&ws, dev).unwrap();
         let bots = load(&ws);
         assert_eq!(bots.len(), 3);
-        assert_eq!(bots.iter().find(|b| b.name == "Разработчик").unwrap().max_turns, 40);
+        assert_eq!(
+            bots.iter()
+                .find(|b| b.name == "Разработчик")
+                .unwrap()
+                .max_turns,
+            40
+        );
         // delete
         assert!(delete(&ws, "Ревизор").unwrap());
         assert!(!delete(&ws, "Ревизор").unwrap());

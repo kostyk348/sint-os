@@ -249,19 +249,13 @@ impl Engine {
         let verdict: RunVerdict = loop {
             // ---------- Бюджет ----------
             if attempts >= max_steps {
-                break RunVerdict::BudgetExhausted(format!(
-                    "max_steps={max_steps} достигнут"
-                ));
+                break RunVerdict::BudgetExhausted(format!("max_steps={max_steps} достигнут"));
             }
             if self.started.elapsed().as_secs() >= max_seconds {
-                break RunVerdict::BudgetExhausted(format!(
-                    "max_seconds={max_seconds} достигнут"
-                ));
+                break RunVerdict::BudgetExhausted(format!("max_seconds={max_seconds} достигнут"));
             }
             if self.tokens_total >= max_tokens {
-                break RunVerdict::BudgetExhausted(format!(
-                    "max_tokens={max_tokens} достигнут"
-                ));
+                break RunVerdict::BudgetExhausted(format!("max_tokens={max_tokens} достигнут"));
             }
             attempts += 1;
             let width = self.pending_beam.max(1);
@@ -398,7 +392,12 @@ impl Engine {
                         results.push(ev);
                     }
                     Ok(files) => {
-                        let r = self.sieve_candidate(&contract, ev.brev_raw.as_deref(), &ev.patch_bytes, &files);
+                        let r = self.sieve_candidate(
+                            &contract,
+                            ev.brev_raw.as_deref(),
+                            &ev.patch_bytes,
+                            &files,
+                        );
                         self.record_candidate(&contract, attempts, cand_no, &ev, &r, &mut log);
                         ev.result = Some(r);
                         results.push(ev);
@@ -408,9 +407,11 @@ impl Engine {
 
             // ---------- Выбор лучшего (beam) ----------
             results.sort_by(|a, b| {
-                b.pass()
-                    .cmp(&a.pass())
-                    .then(a.loss().partial_cmp(&b.loss()).unwrap_or(std::cmp::Ordering::Equal))
+                b.pass().cmp(&a.pass()).then(
+                    a.loss()
+                        .partial_cmp(&b.loss())
+                        .unwrap_or(std::cmp::Ordering::Equal),
+                )
             });
             let best = results.remove(0);
 
@@ -509,7 +510,10 @@ impl Engine {
                 sint_homeo::Directive::Continue | sint_homeo::Directive::Tighten => {}
                 sint_homeo::Directive::ResetContext { hint } => {
                     self.tabu.hint(hint.clone());
-                    self.last_error = Some(format!("{hint}; последняя ошибка: {}", short(&fail_summary, 200)));
+                    self.last_error = Some(format!(
+                        "{hint}; последняя ошибка: {}",
+                        short(&fail_summary, 200)
+                    ));
                 }
                 sint_homeo::Directive::Branch { width } => {
                     self.pending_beam = width;
@@ -671,7 +675,12 @@ impl Engine {
         let Ok(refined) = apply_nodes(&self.files, &nodes) else {
             return;
         };
-        let r = self.sieve_candidate(&contract_c, None, &sint_brev::patch::print_nodes(&nodes).into_bytes(), &refined);
+        let r = self.sieve_candidate(
+            &contract_c,
+            None,
+            &sint_brev::patch::print_nodes(&nodes).into_bytes(),
+            &refined,
+        );
         for v in &r.verdicts {
             log.push(OracleLogEntry {
                 attempt,
@@ -686,7 +695,11 @@ impl Engine {
                 SintState::OracleCheck,
                 vec![Part::text(
                     "text/x-sint-note",
-                    format!("refiner: {} → {} байт, оракулы пройдены", total_bytes(&self.files), total_bytes(&refined)),
+                    format!(
+                        "refiner: {} → {} байт, оракулы пройдены",
+                        total_bytes(&self.files),
+                        total_bytes(&refined)
+                    ),
                 )],
                 Some(self.snapshot(0.0)),
             );
@@ -699,11 +712,7 @@ impl Engine {
             "text/x-sint-verdicts",
             sint_oracles::verdicts_json(&r.verdicts),
         )];
-        if let Some(f) = self
-            .files
-            .iter()
-            .find(|f| f.path == contract.artifact.path)
-        {
+        if let Some(f) = self.files.iter().find(|f| f.path == contract.artifact.path) {
             parts.push(Part {
                 content_type: "text/x-sint-artifact".into(),
                 body: Body::Text(f.content.clone()),
@@ -803,7 +812,11 @@ fn new_run_id(contract_id: &str) -> String {
 pub const DEMO_CONTRACT_BREV: &str = include_str!("../../../examples/contracts/demo-primes.brev");
 
 /// Дым-прогон командного оракула в песочнице (используется тестами и CLI-самопроверкой).
-pub fn probe_command(argv: &[String], cwd: &std::path::Path, timeout_s: u64) -> (i32, String, bool) {
+pub fn probe_command(
+    argv: &[String],
+    cwd: &std::path::Path,
+    timeout_s: u64,
+) -> (i32, String, bool) {
     run_argv(argv, cwd, timeout_s)
 }
 
@@ -857,10 +870,18 @@ mod tests {
         let rx = eng.bus.subscribe();
         let summary = eng.run();
 
-        assert!(matches!(summary.verdict, RunVerdict::Accepted), "{summary:?}");
+        assert!(
+            matches!(summary.verdict, RunVerdict::Accepted),
+            "{summary:?}"
+        );
         assert!(summary.chain_ok, "BLAKE3-цепочка валидна");
         // Путь из ТЗ: BOUNDARY (eval) → TABU (повтор) → TESTS (pytest) → PASS.
-        let stages: Vec<&str> = summary.log.iter().filter(|e| !e.pass).map(|e| e.stage.as_str()).collect();
+        let stages: Vec<&str> = summary
+            .log
+            .iter()
+            .filter(|e| !e.pass)
+            .map(|e| e.stage.as_str())
+            .collect();
         assert!(stages.contains(&"BOUNDARY"), "stages={stages:?}");
         assert!(stages.contains(&"TABU"), "stages={stages:?}");
         assert!(stages.contains(&"TESTS"), "stages={stages:?}");

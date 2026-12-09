@@ -1,7 +1,7 @@
 //! bash / read_file / write_file / edit_file / ls — исполнение и файловые
 //! операции строго внутри корня workspace.
 
-use crate::{arg_bool, arg_str, arg_usize, obj_schema, Tool, ToolCtx, ToolResult, skip_dir};
+use crate::{arg_bool, arg_str, arg_usize, obj_schema, skip_dir, Tool, ToolCtx, ToolResult};
 use serde_json::{json, Value};
 use std::io::Read as _;
 
@@ -30,12 +30,19 @@ impl Tool for BashTool {
         let Some(cmd) = arg_str(args, "command") else {
             return ToolResult::err("bash: нужен параметр command");
         };
-        let timeout = arg_usize(args, "timeout_s").map(|v| v as u64).unwrap_or(ctx.timeout_s);
+        let timeout = arg_usize(args, "timeout_s")
+            .map(|v| v as u64)
+            .unwrap_or(ctx.timeout_s);
         run_bash(&cmd, &ctx.root, timeout, ctx.max_output)
     }
 }
 
-pub fn run_bash(cmd: &str, root: &std::path::Path, timeout_s: u64, max_output: usize) -> ToolResult {
+pub fn run_bash(
+    cmd: &str,
+    root: &std::path::Path,
+    timeout_s: u64,
+    max_output: usize,
+) -> ToolResult {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -144,7 +151,9 @@ impl Tool for ReadFileTool {
             return ToolResult::err(format!("read_file: файл не читается: {p}"));
         };
         if bytes.contains(&0) {
-            return ToolResult::err("read_file: файл бинарный — читайте через bash (например, head -c)");
+            return ToolResult::err(
+                "read_file: файл бинарный — читайте через bash (например, head -c)",
+            );
         }
         let text = String::from_utf8_lossy(&bytes);
         let offset = arg_usize(args, "offset").unwrap_or(1).max(1);
@@ -353,9 +362,14 @@ mod tests {
         let (d, ctx) = tmpws();
         std::fs::write(d.path().join("f.txt"), "ok").unwrap();
         let t = BashTool;
-        let r = t.run(&json!({"command": "pwd && ls && [ -z \"$SOME_SECRET\" ] && echo clean"}), &ctx);
+        let r = t.run(
+            &json!({"command": "pwd && ls && [ -z \"$SOME_SECRET\" ] && echo clean"}),
+            &ctx,
+        );
         assert!(r.ok);
-        assert!(r.output.contains(d.path().file_name().unwrap().to_str().unwrap()));
+        assert!(r
+            .output
+            .contains(d.path().file_name().unwrap().to_str().unwrap()));
         assert!(r.output.contains("f.txt"));
         assert!(r.output.contains("clean"));
     }
@@ -364,7 +378,10 @@ mod tests {
     fn write_read_edit_roundtrip() {
         let (d, ctx) = tmpws();
         let w = WriteFileTool;
-        let r = w.run(&json!({"path": "src/lib.py", "content": "def f():\n    return 1\n"}), &ctx);
+        let r = w.run(
+            &json!({"path": "src/lib.py", "content": "def f():\n    return 1\n"}),
+            &ctx,
+        );
         assert!(r.ok, "{}", r.output);
         assert!(d.path().join("src/lib.py").exists());
 
@@ -374,13 +391,24 @@ mod tests {
         assert!(r.output.contains("     1\tdef f():"));
 
         let e = EditFileTool;
-        let r = e.run(&json!({"path": "src/lib.py", "old_string": "return 1", "new_string": "return 42"}), &ctx);
+        let r = e.run(
+            &json!({"path": "src/lib.py", "old_string": "return 1", "new_string": "return 42"}),
+            &ctx,
+        );
         assert!(r.ok);
-        assert!(std::fs::read_to_string(d.path().join("src/lib.py")).unwrap().contains("42"));
+        assert!(std::fs::read_to_string(d.path().join("src/lib.py"))
+            .unwrap()
+            .contains("42"));
 
-        let r = e.run(&json!({"path": "src/lib.py", "old_string": "42", "new_string": "x"}), &ctx);
+        let r = e.run(
+            &json!({"path": "src/lib.py", "old_string": "42", "new_string": "x"}),
+            &ctx,
+        );
         assert!(r.ok, "ровно одно вхождение — замена проходит: {}", r.output);
-        let r = e.run(&json!({"path": "src/lib.py", "old_string": "нет такого", "new_string": "x"}), &ctx);
+        let r = e.run(
+            &json!({"path": "src/lib.py", "old_string": "нет такого", "new_string": "x"}),
+            &ctx,
+        );
         assert!(!r.ok);
         assert!(r.output.contains("не найден"));
     }
@@ -388,7 +416,14 @@ mod tests {
     #[test]
     fn read_file_offset_and_binary() {
         let (d, ctx) = tmpws();
-        std::fs::write(d.path().join("many.txt"), (1..=50).map(|i| format!("l{i}")).collect::<Vec<_>>().join("\n")).unwrap();
+        std::fs::write(
+            d.path().join("many.txt"),
+            (1..=50)
+                .map(|i| format!("l{i}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
         let rd = ReadFileTool;
         let r = rd.run(&json!({"path": "many.txt", "offset": 48, "limit": 5}), &ctx);
         assert!(r.ok);
@@ -407,12 +442,21 @@ mod tests {
         let (d, ctx) = tmpws();
         std::fs::write(d.path().join("a.txt"), "x\nx\n").unwrap();
         let e = EditFileTool;
-        let r = e.run(&json!({"path": "a.txt", "old_string": "x", "new_string": "y"}), &ctx);
+        let r = e.run(
+            &json!({"path": "a.txt", "old_string": "x", "new_string": "y"}),
+            &ctx,
+        );
         assert!(!r.ok);
         assert!(r.output.contains("2 вхождений"));
-        let r = e.run(&json!({"path": "a.txt", "old_string": "x", "new_string": "y", "replace_all": true}), &ctx);
+        let r = e.run(
+            &json!({"path": "a.txt", "old_string": "x", "new_string": "y", "replace_all": true}),
+            &ctx,
+        );
         assert!(r.ok);
-        assert_eq!(std::fs::read_to_string(d.path().join("a.txt")).unwrap(), "y\ny\n");
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("a.txt")).unwrap(),
+            "y\ny\n"
+        );
     }
 
     #[test]
@@ -422,6 +466,9 @@ mod tests {
         let r = t.run(&json!({}), &ctx);
         assert!(r.ok);
         let w = WriteFileTool;
-        assert!(!w.run(&json!({"path": "../out.txt", "content": "x"}), &ctx).ok);
+        assert!(
+            !w.run(&json!({"path": "../out.txt", "content": "x"}), &ctx)
+                .ok
+        );
     }
 }

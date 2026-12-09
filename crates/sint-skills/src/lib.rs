@@ -97,7 +97,11 @@ impl Skill {
             .map(|t| format!("\"{}\"", t))
             .collect::<Vec<_>>()
             .join(" ");
-        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+        let esc = |s: &str| {
+            s.replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "\\n")
+        };
         format!(
             "(skill (name \"{}\")\n  (desc \"{}\")\n  (trigger {})\n  (tag {})\n  (tools {})\n  (instructions \"{}\")\n  (version {}) (enabled {})\n  (stats (uses {}) (ok {}) (fail {}) (tokens {})))\n",
             self.name,
@@ -123,18 +127,28 @@ impl Skill {
             .find(|v| v.head() == Some("skill"))
             .ok_or("нет узла (skill …)")?;
         let l = node.list().ok_or("(skill) не список")?;
-        let mut s = Skill::new(
-            section_str(l, "name").ok_or("нет (name …)")?,
-        );
+        let mut s = Skill::new(section_str(l, "name").ok_or("нет (name …)")?);
         s.description = section_str(l, "desc").unwrap_or_default();
         if let Some(trig) = section(l, "trigger") {
-            s.triggers = trig.iter().filter_map(|v| v.text()).map(str::to_string).collect();
+            s.triggers = trig
+                .iter()
+                .filter_map(|v| v.text())
+                .map(str::to_string)
+                .collect();
         }
         if let Some(tags) = section(l, "tag") {
-            s.tags = tags.iter().filter_map(|v| v.text()).map(str::to_string).collect();
+            s.tags = tags
+                .iter()
+                .filter_map(|v| v.text())
+                .map(str::to_string)
+                .collect();
         }
         if let Some(tools) = section(l, "tools") {
-            s.tools = tools.iter().filter_map(|v| v.text()).map(str::to_string).collect();
+            s.tools = tools
+                .iter()
+                .filter_map(|v| v.text())
+                .map(str::to_string)
+                .collect();
         }
         s.instructions = section_str(l, "instructions").unwrap_or_default();
         s.version = section_num(l, "version").unwrap_or(1.0) as u32;
@@ -211,8 +225,7 @@ pub fn load_dir(dir: &Path) -> (Vec<Skill>, Vec<String>) {
 /// Сохранить навык (создаёт каталоги).
 pub fn save(dir: &Path, skill: &Skill) -> Result<PathBuf, String> {
     let p = skill_path(dir, &skill.name);
-    fs::create_dir_all(p.parent().expect("путь навыка"))
-        .map_err(|e| format!("mkdir: {e}"))?;
+    fs::create_dir_all(p.parent().expect("путь навыка")).map_err(|e| format!("mkdir: {e}"))?;
     fs::write(&p, skill.to_brev()).map_err(|e| format!("запись: {e}"))?;
     Ok(p)
 }
@@ -297,19 +310,28 @@ impl Router {
             let better = match &best {
                 None => true,
                 Some(b) => {
-                    score > b.score
-                        || (score == b.score && sk.stats.uses > b.skill.stats.uses)
+                    score > b.score || (score == b.score && sk.stats.uses > b.skill.stats.uses)
                 }
             };
             if better {
-                best = Some(Match { skill: sk.clone(), score, hits });
+                best = Some(Match {
+                    skill: sk.clone(),
+                    score,
+                    hits,
+                });
             }
         }
         best
     }
 
     /// Записать результат применения (обновляет файл манифеста).
-    pub fn record(&self, dir: &Path, name: &str, success: bool, tokens_injected: u64) -> Result<Skill, String> {
+    pub fn record(
+        &self,
+        dir: &Path,
+        name: &str,
+        success: bool,
+        tokens_injected: u64,
+    ) -> Result<Skill, String> {
         let p = skill_path(dir, name);
         let src = fs::read_to_string(&p).map_err(|e| format!("чтение: {e}"))?;
         let mut s = Skill::from_brev(&src)?;
@@ -352,10 +374,45 @@ pub fn allowed_tools(skill: &Skill, core: &[String]) -> Option<Vec<String>> {
 // ━━━━━━━━━━━━━━━━ авто-создание (Factory) ━━━━━━━━━━━━━━━━
 
 const STOP_WORDS: &[&str] = &[
-    "создай", "сделай", "напиши", "нужно", "надо", "пожалуйста", "задача", "файл",
-    "файла", "файле", "для", "это", "чтобы", "который", "мне", "нам", "тебе",
-    "please", "make", "write", "need", "want", "task", "file", "that", "this",
-    "with", "from", "have", "и", "в", "на", "с", "по", "за", "из", "the", "a", "an",
+    "создай",
+    "сделай",
+    "напиши",
+    "нужно",
+    "надо",
+    "пожалуйста",
+    "задача",
+    "файл",
+    "файла",
+    "файле",
+    "для",
+    "это",
+    "чтобы",
+    "который",
+    "мне",
+    "нам",
+    "тебе",
+    "please",
+    "make",
+    "write",
+    "need",
+    "want",
+    "task",
+    "file",
+    "that",
+    "this",
+    "with",
+    "from",
+    "have",
+    "и",
+    "в",
+    "на",
+    "с",
+    "по",
+    "за",
+    "из",
+    "the",
+    "a",
+    "an",
 ];
 
 /// Ключевые слова промпта (для триггеров и слага).
@@ -391,11 +448,7 @@ pub struct Factory;
 impl Factory {
     /// Создать навык из успешной задачи.
     /// `tool_seq` — фактическая последовательность (инструмент, краткие аргументы).
-    pub fn from_transcript(
-        prompt: &str,
-        tool_seq: &[(String, String)],
-        summary: &str,
-    ) -> Skill {
+    pub fn from_transcript(prompt: &str, tool_seq: &[(String, String)], summary: &str) -> Skill {
         let kw = keywords(prompt, 5);
         let mut s = Skill::new(slugify(prompt));
         s.description = format!(
@@ -418,10 +471,7 @@ impl Factory {
             steps,
             summary.chars().take(120).collect::<String>()
         );
-        s.tools = tool_seq
-            .iter()
-            .map(|(t, _)| t.clone())
-            .collect::<Vec<_>>();
+        s.tools = tool_seq.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>();
         s.tools.sort();
         s.tools.dedup();
         s.stats.uses = 0; // родилась — ещё не применялась
@@ -439,7 +489,10 @@ pub fn doctor(dir: &Path) -> Vec<String> {
     issues.extend(parse_issues);
     for s in &skills {
         if s.triggers.is_empty() {
-            issues.push(format!("{}: нет триггеров — навык никогда не активируется", s.name));
+            issues.push(format!(
+                "{}: нет триггеров — навык никогда не активируется",
+                s.name
+            ));
         }
         if s.instructions.is_empty() {
             issues.push(format!("{}: пустой рецепт", s.name));
@@ -519,7 +572,15 @@ mod tests {
         let s = Skill::from_brev(FIX).unwrap();
         assert_eq!(s.name, "pytest-fix");
         assert_eq!(s.triggers, vec!["pytest", "тесты падают"]);
-        assert_eq!(s.stats, SkillStats { uses: 12, ok: 9, fail: 3, tokens: 180 });
+        assert_eq!(
+            s.stats,
+            SkillStats {
+                uses: 12,
+                ok: 9,
+                fail: 3,
+                tokens: 180
+            }
+        );
         assert_eq!(s.version, 3);
         assert!(s.enabled);
         let s2 = Skill::from_brev(&s.to_brev()).unwrap();
@@ -531,7 +592,9 @@ mod tests {
         let dir = tempdir().unwrap();
         save(dir.path(), &Skill::from_brev(FIX).unwrap()).unwrap();
         let r = Router::load(dir.path());
-        let m = r.match_prompt("у меня pytest тесты падают, почини").unwrap();
+        let m = r
+            .match_prompt("у меня pytest тесты падают, почини")
+            .unwrap();
         assert_eq!(m.skill.name, "pytest-fix");
         assert_eq!(m.hits, 2);
         assert!(m.score > 0.0);
@@ -574,11 +637,16 @@ mod tests {
     fn allowed_tools_respects_whitelist_and_sxp() {
         let s = Skill::from_brev(FIX).unwrap();
         let core: Vec<String> = ["bash", "read_file", "write_file", "edit_file", "done"]
-            .iter().map(|s| s.to_string()).collect();
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let allowed = allowed_tools(&s, &core).unwrap();
         assert!(allowed.contains(&"bash".to_string()));
         assert!(!allowed.contains(&"write_file".to_string()));
-        assert!(allowed.contains(&"done".to_string()), "done всегда разрешён");
+        assert!(
+            allowed.contains(&"done".to_string()),
+            "done всегда разрешён"
+        );
         // sxp-инструменты не отрезаются whitelist'ом
         let mut core2 = core.clone();
         core2.push("sxp_demo_calc".into());
@@ -595,7 +663,10 @@ mod tests {
         let seq = vec![
             ("bash".to_string(), "pytest -x -q".to_string()),
             ("read_file".to_string(), "test_calc.py".to_string()),
-            ("edit_file".to_string(), "test_calc.py: исправлен импорт".to_string()),
+            (
+                "edit_file".to_string(),
+                "test_calc.py: исправлен импорт".to_string(),
+            ),
             ("bash".to_string(), "pytest -x -q (зелёный)".to_string()),
         ];
         let s = Factory::from_transcript(
@@ -633,7 +704,9 @@ mod tests {
         fs::create_dir_all(dir.path().join("broken")).unwrap();
         fs::write(dir.path().join("broken/skill.brev"), "(skill (name)").unwrap();
         let issues = doctor(dir.path());
-        assert!(issues.iter().any(|i| i.contains("триггер «pytest» объявлен")));
+        assert!(issues
+            .iter()
+            .any(|i| i.contains("триггер «pytest» объявлен")));
         assert!(issues.iter().any(|i| i.contains("нет триггеров")));
         assert!(issues.iter().any(|i| i.contains("broken")));
     }
@@ -644,11 +717,21 @@ mod tests {
         let mut bad = Skill::new("bad");
         bad.triggers = vec!["x".into()];
         bad.instructions = "плохой".into();
-        bad.stats = SkillStats { uses: 10, ok: 1, fail: 9, tokens: 0 };
+        bad.stats = SkillStats {
+            uses: 10,
+            ok: 1,
+            fail: 9,
+            tokens: 0,
+        };
         let mut good = Skill::new("good");
         good.triggers = vec!["y".into()];
         good.instructions = "хороший".into();
-        good.stats = SkillStats { uses: 10, ok: 9, fail: 1, tokens: 0 };
+        good.stats = SkillStats {
+            uses: 10,
+            ok: 9,
+            fail: 1,
+            tokens: 0,
+        };
         save(dir.path(), &bad).unwrap();
         save(dir.path(), &good).unwrap();
         let removed = prune(dir.path(), 5, 0.8);
@@ -661,7 +744,11 @@ mod tests {
     #[test]
     fn economy_report_shows_advantage() {
         let s = Skill::from_brev(FIX).unwrap();
-        let m = Match { skill: s, score: 1.0, hits: 1 };
+        let m = Match {
+            skill: s,
+            score: 1.0,
+            hits: 1,
+        };
         // MCP-стиль: 10 серверов × 10 схем × ~2000 байт
         let (ours, mcp) = economy_report(Some(&m), 10 * 10 * 2000);
         assert_eq!(ours, m.injected_tokens());

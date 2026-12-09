@@ -293,7 +293,11 @@ pub fn print_nodes(nodes: &[Node]) -> String {
                 s
             }
             Node::NewFile { path, content } => {
-                format!("(new-file (path \"{}\") (content \"{}\"))", esc(path), esc(content))
+                format!(
+                    "(new-file (path \"{}\") (content \"{}\"))",
+                    esc(path),
+                    esc(content)
+                )
             }
         })
         .collect::<Vec<_>>()
@@ -372,18 +376,24 @@ mod tests {
 
     #[test]
     fn apply_errors() {
-        let e = apply("abc", &[PatchOp::Replace {
-            find: "zz".into(),
-            with: "x".into(),
-        }])
+        let e = apply(
+            "abc",
+            &[PatchOp::Replace {
+                find: "zz".into(),
+                with: "x".into(),
+            }],
+        )
         .unwrap_err();
         assert_eq!(e.kind, PatchErrorKind::NotFound);
         let e = apply("abab", &[PatchOp::Delete { find: "ab".into() }]).unwrap_err();
         assert_eq!(e.kind, PatchErrorKind::MultipleMatches);
-        let e = apply("abc", &[PatchOp::Replace {
-            find: String::new(),
-            with: "x".into(),
-        }])
+        let e = apply(
+            "abc",
+            &[PatchOp::Replace {
+                find: String::new(),
+                with: "x".into(),
+            }],
+        )
         .unwrap_err();
         assert_eq!(e.kind, PatchErrorKind::InvalidOp);
     }
@@ -392,7 +402,10 @@ mod tests {
     fn print_nodes_roundtrip() {
         let nodes = vec![Node::Patch(PatchPlan {
             target: "a.py".into(),
-            ops: vec![PatchOp::Replace { find: "x\ny".into(), with: "z".into() }],
+            ops: vec![PatchOp::Replace {
+                find: "x\ny".into(),
+                with: "z".into(),
+            }],
         })];
         let printed = print_nodes(&nodes);
         let reparsed = parse_nodes_from_src(&printed).unwrap();
@@ -423,10 +436,13 @@ mod tests {
 
     #[test]
     fn cyrillic_content() {
-        let out = apply("def solve(n):\n    pass\n", &[PatchOp::Replace {
-            find: "pass".into(),
-            with: "\"\"\"Разложение на множители\"\"\"".into(),
-        }])
+        let out = apply(
+            "def solve(n):\n    pass\n",
+            &[PatchOp::Replace {
+                find: "pass".into(),
+                with: "\"\"\"Разложение на множители\"\"\"".into(),
+            }],
+        )
         .unwrap();
         assert!(out.contains("Разложение на множители"));
     }

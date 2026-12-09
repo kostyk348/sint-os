@@ -8,7 +8,8 @@ fn manifest() -> String {
     serde_json::json!({"ok":true,"tools":[
         {"name":"echo","summary":"возвращает text как есть","hash":"a1"},
         {"name":"rev","summary":"переворачивает text","hash":"b2"}
-    ]}).to_string()
+    ]})
+    .to_string()
 }
 
 fn schema(tool: &str) -> Option<serde_json::Value> {
@@ -36,9 +37,13 @@ fn main() {
     let mut out = std::io::stdout().lock();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
         let resp = match v["op"].as_str() {
-            Some("hello") => serde_json::json!({"ok":true,"proto":1,"name":"mini","version":"0.3.0"}),
+            Some("hello") => {
+                serde_json::json!({"ok":true,"proto":1,"name":"mini","version":"0.3.0"})
+            }
             Some("manifest") => serde_json::from_str(&manifest()).unwrap(),
             Some("schema") => match schema(v["tool"].as_str().unwrap_or("")) {
                 Some(s) => serde_json::json!({"ok":true,"tool":v["tool"],"schema":s}),

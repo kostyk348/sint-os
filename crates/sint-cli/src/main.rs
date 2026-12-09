@@ -19,8 +19,8 @@ use clap::{Parser, Subcommand};
 use serde_json::json;
 use sint_actors::{build_worker_by_ref, LlmConfig, Role, ScriptedMutator, Worker};
 use sint_contracts::parse as parse_contract;
-use sint_engine::{Engine, RunOptions, RunVerdict, Workers};
 use sint_eml::Vault;
+use sint_engine::{Engine, RunOptions, RunVerdict, Workers};
 
 #[derive(Parser)]
 #[command(
@@ -253,12 +253,37 @@ fn main() {
             api_model,
             api_key_env,
         } => cmd_run(
-            &contract, &vault, out, ctx_bytes, api_base, api_model, api_key_env,
+            &contract,
+            &vault,
+            out,
+            ctx_bytes,
+            api_base,
+            api_model,
+            api_key_env,
         ),
         Cmd::Status { vault } => cmd_status(&vault),
         Cmd::Verify { vault, run } => cmd_verify(&vault, &run),
         Cmd::Dump { vault, run, n } => cmd_dump(&vault, &run, n),
-        Cmd::Serve { vault, sessions, workspace, provider, mock, keys, addr, no_open, no_workspace } => cmd_serve(&vault, sessions, if no_workspace { None } else { workspace }, provider, mock, keys, &addr, no_open),
+        Cmd::Serve {
+            vault,
+            sessions,
+            workspace,
+            provider,
+            mock,
+            keys,
+            addr,
+            no_open,
+            no_workspace,
+        } => cmd_serve(
+            &vault,
+            sessions,
+            if no_workspace { None } else { workspace },
+            provider,
+            mock,
+            keys,
+            &addr,
+            no_open,
+        ),
         Cmd::Architect { goal } => {
             println!("{}", sint_actors::architect_template(&goal));
             0
@@ -272,15 +297,36 @@ fn main() {
             max_turns,
             tool_timeout,
             approve,
-        } => cmd_chat(provider, mock, &workspace, contract, session, max_turns, tool_timeout, approve),
+        } => cmd_chat(
+            provider,
+            mock,
+            &workspace,
+            contract,
+            session,
+            max_turns,
+            tool_timeout,
+            approve,
+        ),
         Cmd::Skills { op } => cmd_skills(op),
         Cmd::Pkg { op } => cmd_pkg(op),
-        Cmd::Login { provider, key, workspace } => cmd_login(&provider, key.as_deref(), &workspace),
-        Cmd::Setup { yes, provider, workspace } => cmd_setup(yes, provider, &workspace),
+        Cmd::Login {
+            provider,
+            key,
+            workspace,
+        } => cmd_login(&provider, key.as_deref(), &workspace),
+        Cmd::Setup {
+            yes,
+            provider,
+            workspace,
+        } => cmd_setup(yes, provider, &workspace),
         Cmd::Providers { workspace } => cmd_providers(&workspace),
         Cmd::Bots { op } => cmd_bots(op),
         Cmd::Brev { op } => cmd_brev(op),
-        Cmd::Rpc { provider, mock, workspace } => cmd_rpc(provider, mock, &workspace),
+        Cmd::Rpc {
+            provider,
+            mock,
+            workspace,
+        } => cmd_rpc(provider, mock, &workspace),
         Cmd::Exec {
             task,
             provider,
@@ -292,7 +338,15 @@ fn main() {
             quiet,
             json,
         } => cmd_exec(
-            &task, provider, mock, &workspace, contract, max_turns, tool_timeout, quiet, json,
+            &task,
+            provider,
+            mock,
+            &workspace,
+            contract,
+            max_turns,
+            tool_timeout,
+            quiet,
+            json,
         ),
         Cmd::Sessions { dir } => cmd_sessions(&dir),
     };
@@ -333,7 +387,10 @@ fn cmd_run(
     let src = match std::fs::read_to_string(contract_path) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("не удалось прочитать контракт {}: {e}", contract_path.display());
+            eprintln!(
+                "не удалось прочитать контракт {}: {e}",
+                contract_path.display()
+            );
             return 2;
         }
     };
@@ -364,7 +421,10 @@ fn cmd_demo(vault: &PathBuf, out: Option<PathBuf>) -> i32 {
             return 2;
         }
     };
-    println!("контракт: {} · артефакт: {}", contract.id, contract.artifact.path);
+    println!(
+        "контракт: {} · артефакт: {}",
+        contract.id, contract.artifact.path
+    );
     let workers = Workers {
         mutators: vec![Box::new(ScriptedMutator::new())],
         adversary: None,
@@ -403,10 +463,17 @@ fn run_engine(
     println!("попыток:      {}", summary.attempts);
     println!("токенов:      {}", summary.tokens);
     println!("время:        {} мс", summary.elapsed_ms);
-    println!("артефакт:     {}", summary.artifact_path.as_deref().unwrap_or("—"));
+    println!(
+        "артефакт:     {}",
+        summary.artifact_path.as_deref().unwrap_or("—")
+    );
     println!(
         "цепочка BLAKE3: {}",
-        if summary.chain_ok { "валидна" } else { "ПОВРЕЖДЕНА" }
+        if summary.chain_ok {
+            "валидна"
+        } else {
+            "ПОВРЕЖДЕНА"
+        }
     );
     println!("журнал оракулов:");
     for e in &summary.log {
@@ -419,7 +486,11 @@ fn run_engine(
             e.summary
         );
     }
-    println!("\nинспектор:  sint serve --vault {} --run {}", vault.display(), run_id);
+    println!(
+        "\nинспектор:  sint serve --vault {} --run {}",
+        vault.display(),
+        run_id
+    );
     match summary.verdict {
         RunVerdict::Accepted => 0,
         _ => 1,
@@ -439,14 +510,25 @@ fn cmd_status(vault: &PathBuf) -> i32 {
         .collect();
     dirs.sort();
     for d in dirs {
-        let run_id = d.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let run_id = d
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         if let Ok(v) = Vault::open(vault, &run_id) {
             any = true;
-            let chain = if v.verify_chain().is_ok() { "ok" } else { "ПОВРЕЖДЕНА" };
+            let chain = if v.verify_chain().is_ok() {
+                "ok"
+            } else {
+                "ПОВРЕЖДЕНА"
+            };
             println!(
                 "{} · контракт {} · {} · сообщений {} · цепочка {}",
                 run_id,
-                v.messages().first().map(|m| m.contract_id.as_str()).unwrap_or("?"),
+                v.messages()
+                    .first()
+                    .map(|m| m.contract_id.as_str())
+                    .unwrap_or("?"),
                 v.messages().last().map(|m| m.state.as_str()).unwrap_or("-"),
                 v.len(),
                 chain
@@ -540,21 +622,31 @@ fn cmd_serve(
             .unwrap_or_else(|| PathBuf::from(".sint/sessions"))
     });
     let _ = std::fs::create_dir_all(&sessions);
-    let keystore = workspace
-        .as_ref()
-        .map(|w| w.join(".sint").join("keys.env"));
+    let keystore = workspace.as_ref().map(|w| w.join(".sint").join("keys.env"));
     let ctx = sint_webui::api::ServeCtx {
         vault: vault.clone(),
         sessions,
         workspace: workspace.clone(),
-        provider_spec: if mock { Some("mock://demo".into()) } else { provider },
+        provider_spec: if mock {
+            Some("mock://demo".into())
+        } else {
+            provider
+        },
         keystore,
         keys_file: keys,
     };
     println!(
         "SINT-OS GUI v4: http://{addr} — окна/сессии/боты + API v1 ({}{}). Ctrl+C для выхода",
-        if ctx.workspace.is_some() { "чат/навыки/SXP" } else { "только инспектор" },
-        if ctx.keys_file.is_some() { ", авторизация Bearer" } else { ", без авторизации" }
+        if ctx.workspace.is_some() {
+            "чат/навыки/SXP"
+        } else {
+            "только инспектор"
+        },
+        if ctx.keys_file.is_some() {
+            ", авторизация Bearer"
+        } else {
+            ", без авторизации"
+        }
     );
     if no_open {
         println!("desktop-режим выключен (--no-open): откройте http://{addr} вручную");
@@ -630,7 +722,11 @@ fn open_in_browser(url: &str) -> Result<(), String> {
         c.arg(url);
         c
     };
-    match cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+    match cmd
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
         Ok(_) => Ok(()),
         Err(e) => Err(e.to_string()),
     }
@@ -646,10 +742,11 @@ fn build_factory(
 ) -> Result<sint_agent::ProviderFactory, String> {
     let ks = sint_llm::KeyStore::new(workspace.join(".sint").join("keys.env"));
     // Override из GUI/`sint setup` (.sint/provider.txt) — дефолт для всех CLI-команд.
-    let gui_override: Option<String> = std::fs::read_to_string(workspace.join(".sint").join("provider.txt"))
-        .ok()
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty());
+    let gui_override: Option<String> =
+        std::fs::read_to_string(workspace.join(".sint").join("provider.txt"))
+            .ok()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
     let spec = if mock {
         "mock://demo".to_string()
     } else if let Some(spec) = provider {
@@ -680,8 +777,9 @@ fn build_factory(
         // Каждый вызов фабрики — свежий экземпляр (субагенты/compress/чат).
         match sint_llm::provider_from_spec_keystore(&spec, &ks) {
             Ok(p) => p,
-            Err(_) => Box::new(sint_llm::MockProvider::script(sint_llm::MockProvider::demo()))
-                as Box<dyn sint_llm::Provider>,
+            Err(_) => Box::new(sint_llm::MockProvider::script(
+                sint_llm::MockProvider::demo(),
+            )) as Box<dyn sint_llm::Provider>,
         }
     }))
 }
@@ -705,10 +803,7 @@ fn build_agent(
         Some(p) => {
             let src = std::fs::read_to_string(p)
                 .map_err(|e| format!("контракт {} не читается: {e}", p.display()))?;
-            Some(
-                sint_contracts::parse(&src)
-                    .map_err(|e| format!("контракт некорректен: {e}"))?,
-            )
+            Some(sint_contracts::parse(&src).map_err(|e| format!("контракт некорректен: {e}"))?)
         }
         None => None,
     };
@@ -732,7 +827,10 @@ fn print_event(e: &sint_agent::AgentEvent) {
             let _ = out.write_all(text.as_bytes());
             let _ = out.flush();
         }
-        sint_agent::AgentEvent::SkillMatched { name, injected_tokens } => {
+        sint_agent::AgentEvent::SkillMatched {
+            name,
+            injected_tokens,
+        } => {
             println!(
                 "\x1b[32m[skill]\x1b[0m {} активирован (инъекция {} токенов)",
                 name, injected_tokens
@@ -753,7 +851,14 @@ fn print_event(e: &sint_agent::AgentEvent) {
             );
         }
         sint_agent::AgentEvent::ToolResult { name, ok, output } => {
-            let tail: String = output.chars().rev().take(300).collect::<String>().chars().rev().collect();
+            let tail: String = output
+                .chars()
+                .rev()
+                .take(300)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
             println!(
                 "\x1b[36m[tool]\x1b[0m {} → {} {}",
                 name,
@@ -778,16 +883,28 @@ fn available_specs(workspace: &PathBuf) -> Vec<(String, String)> {
         out.push(("openai://gpt-4o-mini".into(), "ключ OPENAI_API_KEY".into()));
     }
     if ks.get("ANTHROPIC_API_KEY").is_some() {
-        out.push(("anthropic://claude-sonnet-4-5".into(), "ключ ANTHROPIC_API_KEY".into()));
+        out.push((
+            "anthropic://claude-sonnet-4-5".into(),
+            "ключ ANTHROPIC_API_KEY".into(),
+        ));
     }
     if ks.get("CLAUDE_OAUTH_TOKEN").is_some() {
-        out.push(("claude://claude-sonnet-4-5".into(), "подписка Claude Pro/Max".into()));
+        out.push((
+            "claude://claude-sonnet-4-5".into(),
+            "подписка Claude Pro/Max".into(),
+        ));
     }
     if ks.get("CHATGPT_ACCESS_TOKEN").is_some() {
-        out.push(("codex://gpt-5-codex".into(), "подписка ChatGPT Plus/Pro".into()));
+        out.push((
+            "codex://gpt-5-codex".into(),
+            "подписка ChatGPT Plus/Pro".into(),
+        ));
     }
     if ks.get("GEMINI_API_KEY").is_some() {
-        out.push(("gemini://gemini-2.5-pro".into(), "ключ Gemini AI Studio".into()));
+        out.push((
+            "gemini://gemini-2.5-pro".into(),
+            "ключ Gemini AI Studio".into(),
+        ));
     }
     out
 }
@@ -828,7 +945,9 @@ fn cmd_chat(
         agent.session_id(),
         workspace.display()
     );
-    println!("команды: /help /providers /model /tools /tokens /skills /undo /retry /compress /quit");
+    println!(
+        "команды: /help /providers /model /tools /tokens /skills /undo /retry /compress /quit"
+    );
     let stdin = std::io::stdin();
     let mut last_task: Option<String> = None;
     // Текущая спека (после /model — заданная пользователем; до — из сессии).
@@ -881,21 +1000,32 @@ fn cmd_chat(
                         );
                     }
                     Err(e) => {
-                        eprintln!("переключение не удалось, остаёмся на {}: {e}", cur_label(&cur_spec, &agent))
+                        eprintln!(
+                            "переключение не удалось, остаёмся на {}: {e}",
+                            cur_label(&cur_spec, &agent)
+                        )
                     }
                 }
                 continue;
             }
             "/quit" | "/exit" => return 0,
             "/help" => {
-                println!("/providers — доступные модели и подписки · /model <спека> — сменить на лету");
+                println!(
+                    "/providers — доступные модели и подписки · /model <спека> — сменить на лету"
+                );
                 println!("/tools — инструменты · /tokens — расход · /skills — библиотека навыков");
-                println!("/undo — откат к checkpoint перед последней задачей · /retry — повторить её");
+                println!(
+                    "/undo — откат к checkpoint перед последней задачей · /retry — повторить её"
+                );
                 println!("/compress — сжать историю · /quit — выход");
                 continue;
             }
             "/providers" => {
-                println!("текущая: {} (сессия {})", cur_label(&cur_spec, &agent), agent.session_id());
+                println!(
+                    "текущая: {} (сессия {})",
+                    cur_label(&cur_spec, &agent),
+                    agent.session_id()
+                );
                 for (spec, src) in available_specs(workspace) {
                     println!("  {} — {}", spec, src);
                 }
@@ -905,7 +1035,10 @@ fn cmd_chat(
                 continue;
             }
             "/tools" => {
-                println!("инструменты: {}", sint_agent::standard_registry().names().join(", "));
+                println!(
+                    "инструменты: {}",
+                    sint_agent::standard_registry().names().join(", ")
+                );
                 continue;
             }
             "/tokens" => {
@@ -963,7 +1096,10 @@ fn cmd_chat(
             "/compress" => {
                 match agent.compress() {
                     Ok(summary) => {
-                        println!("история сжата. Сводка:\n{}", summary.chars().take(500).collect::<String>())
+                        println!(
+                            "история сжата. Сводка:\n{}",
+                            summary.chars().take(500).collect::<String>()
+                        )
                     }
                     Err(e) => eprintln!("compress: {e}"),
                 }
@@ -995,7 +1131,11 @@ fn cmd_chat(
                             outcome
                                 .oracle
                                 .as_ref()
-                                .map(|o| if o.pass { " · ORACLE PASS" } else { " · ORACLE FAIL" })
+                                .map(|o| if o.pass {
+                                    " · ORACLE PASS"
+                                } else {
+                                    " · ORACLE FAIL"
+                                })
                                 .unwrap_or_default()
                         );
                     }
@@ -1076,7 +1216,11 @@ fn cmd_exec(
             outcome
                 .oracle
                 .as_ref()
-                .map(|o| if o.pass { " · ORACLE PASS" } else { " · ORACLE FAIL" })
+                .map(|o| if o.pass {
+                    " · ORACLE PASS"
+                } else {
+                    " · ORACLE FAIL"
+                })
                 .unwrap_or_default()
         );
     }
@@ -1091,7 +1235,10 @@ fn cmd_exec(
 fn cmd_sessions(dir: &PathBuf) -> i32 {
     let list = sint_agent::list_sessions(dir);
     if list.is_empty() {
-        println!("сессий нет в {} — запустите `sint chat` или `sint exec`", dir.display());
+        println!(
+            "сессий нет в {} — запустите `sint chat` или `sint exec`",
+            dir.display()
+        );
         return 0;
     }
     for s in &list {
@@ -1149,7 +1296,14 @@ fn cmd_skill_toggle(name: &str, enabled: bool, workspace: &PathBuf) -> i32 {
     let dir = workspace.join(".sint").join("skills");
     match sint_skills::set_enabled(&dir, name, enabled) {
         Ok(()) => {
-            println!("навык «{name}»: {}", if enabled { "включён" } else { "выключен" });
+            println!(
+                "навык «{name}»: {}",
+                if enabled {
+                    "включён"
+                } else {
+                    "выключен"
+                }
+            );
             0
         }
         Err(e) => {
@@ -1165,7 +1319,10 @@ fn cmd_skills(op: SkillsOp) -> i32 {
             let dir = workspace.join(".sint").join("skills");
             let (skills, _) = sint_skills::load_dir(&dir);
             if skills.is_empty() {
-                println!("навыков нет в {} — успешные задачи создают их автоматически", dir.display());
+                println!(
+                    "навыков нет в {} — успешные задачи создают их автоматически",
+                    dir.display()
+                );
                 return 0;
             }
             for sk in &skills {
@@ -1198,7 +1355,11 @@ fn cmd_skills(op: SkillsOp) -> i32 {
                 1
             }
         }
-        SkillsOp::Prune { min_uses, fail_rate, workspace } => {
+        SkillsOp::Prune {
+            min_uses,
+            fail_rate,
+            workspace,
+        } => {
             let dir = workspace.join(".sint").join("skills");
             let removed = sint_skills::prune(&dir, min_uses, fail_rate);
             if removed.is_empty() {
@@ -1247,10 +1408,20 @@ fn cmd_pkg(op: PkgOp) -> i32 {
             match std::fs::read_to_string(dir.join("installed.json")) {
                 Ok(text) => {
                     let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-                    for k in v["packages"].as_object().cloned().unwrap_or_default().keys() {
+                    for k in v["packages"]
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default()
+                        .keys()
+                    {
                         println!("{k}");
                     }
-                    if v["packages"].as_object().cloned().unwrap_or_default().is_empty() {
+                    if v["packages"]
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default()
+                        .is_empty()
+                    {
                         println!("пакетов нет — установите: sint pkg add <путь|git-url>");
                     }
                 }
@@ -1265,12 +1436,20 @@ fn cmd_pkg(op: PkgOp) -> i32 {
                 let Ok(tmp) = tmp else { return 2 };
                 let dst = tmp.path().join("pkg");
                 let st = std::process::Command::new("git")
-                    .args(["clone", "--depth", "1", &source, dst.to_str().unwrap_or_default()])
+                    .args([
+                        "clone",
+                        "--depth",
+                        "1",
+                        &source,
+                        dst.to_str().unwrap_or_default(),
+                    ])
                     .status();
                 match st {
                     Ok(st) if st.success() => dst,
                     _ => {
-                        eprintln!("git clone не удался (сеть недоступна?) — используйте локальный путь");
+                        eprintln!(
+                            "git clone не удался (сеть недоступна?) — используйте локальный путь"
+                        );
                         return 2;
                     }
                 }
@@ -1286,7 +1465,11 @@ fn cmd_pkg(op: PkgOp) -> i32 {
             };
             let body = node.list().unwrap_or(&[]);
             let name = sint_brev::section_str(body, "name").unwrap_or_else(|| {
-                pkg_dir.file_name().unwrap_or_default().to_string_lossy().into_owned()
+                pkg_dir
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
             });
             let sint_dir = workspace.join(".sint");
             let mut installed = serde_json::json!({"packages": {}});
@@ -1341,7 +1524,8 @@ fn cmd_pkg(op: PkgOp) -> i32 {
             if let Some(_body_node) = sint_brev::section(body, "server") {
                 // (server (name "x") (cmd "…")) может быть несколько — берём все
                 // через повторный разбор манифеста
-                let src = std::fs::read_to_string(pkg_dir.join("manifest.brev")).unwrap_or_default();
+                let src =
+                    std::fs::read_to_string(pkg_dir.join("manifest.brev")).unwrap_or_default();
                 let mut servers = 0;
                 for item in sint_brev::parse(&src).unwrap_or_default().iter() {
                     if let Some(l) = item.list() {
@@ -1448,9 +1632,15 @@ fn cmd_setup(yes: bool, provider: Option<String>, workspace: &PathBuf) -> i32 {
         let answer = if yes {
             "y".into()
         } else {
-            ask(&format!("   {} найдено: {} — подключить? [Y/n]", s.title, s.path))
+            ask(&format!(
+                "   {} найдено: {} — подключить? [Y/n]",
+                s.title, s.path
+            ))
         };
-        let ok = matches!(answer.trim().to_lowercase().as_str(), "" | "y" | "yes" | "д" | "да");
+        let ok = matches!(
+            answer.trim().to_lowercase().as_str(),
+            "" | "y" | "yes" | "д" | "да"
+        );
         if !ok {
             println!("     пропущено");
             continue;
@@ -1467,7 +1657,9 @@ fn cmd_setup(yes: bool, provider: Option<String>, workspace: &PathBuf) -> i32 {
     if yes {
         println!("   пропуск: вставьте через GUI «Подключения» или POST /api/v1/connections");
     } else {
-        let t = ask("   вставить ключ (пусто — пропустить):").trim().to_string();
+        let t = ask("   вставить ключ (пусто — пропустить):")
+            .trim()
+            .to_string();
         if !t.is_empty() {
             match sint_webui::connections::connect_manual(&ctx, "gemini", &t, "") {
                 Ok(c) => println!("     ✓ Gemini → {}", c.spec),
@@ -1489,7 +1681,9 @@ fn cmd_setup(yes: bool, provider: Option<String>, workspace: &PathBuf) -> i32 {
         Some(spec) => Some(spec),
         None if yes => None,
         None => {
-            let a = ask("   спека по умолчанию (Enter — оставить авто):").trim().to_string();
+            let a = ask("   спека по умолчанию (Enter — оставить авто):")
+                .trim()
+                .to_string();
             (!a.is_empty()).then_some(a)
         }
     };
@@ -1526,7 +1720,11 @@ fn cmd_providers(workspace: &PathBuf) -> i32 {
     let ks = sint_llm::KeyStore::new(workspace.join(".sint").join("keys.env"));
     for (name, env, spec) in [
         ("OpenAI", "OPENAI_API_KEY", "openai://gpt-4o-mini"),
-        ("Anthropic", "ANTHROPIC_API_KEY", "anthropic://claude-sonnet-4-5"),
+        (
+            "Anthropic",
+            "ANTHROPIC_API_KEY",
+            "anthropic://claude-sonnet-4-5",
+        ),
     ] {
         let state = match ks.get(env) {
             Some(_) => "ключ есть ✓",
@@ -1535,11 +1733,36 @@ fn cmd_providers(workspace: &PathBuf) -> i32 {
         println!("{name:10} {state} {spec}");
     }
     for (name, env, spec, hint) in [
-        ("Claude", "CLAUDE_OAUTH_TOKEN", "claude://claude-sonnet-4-5", "Pro/Max: импорт из Claude Code"),
-        ("ChatGPT", "CHATGPT_ACCESS_TOKEN", "codex://gpt-5-codex", "Plus/Pro: импорт из Codex CLI"),
-        ("Gemini", "GEMINI_API_KEY", "gemini://gemini-2.5-pro", "AI Studio: ключ/вставка"),
-        ("OpenCode", "OPENCODE_API_KEY", "zen://gpt-5.3-codex", "Go/Zen: импорт из opencode auth.json"),
-        ("Google", "GOOGLE_OAUTH_ACCESS_TOKEN", "google://gemini-2.5-pro", "gemini-cli OAuth: Code Assist"),
+        (
+            "Claude",
+            "CLAUDE_OAUTH_TOKEN",
+            "claude://claude-sonnet-4-5",
+            "Pro/Max: импорт из Claude Code",
+        ),
+        (
+            "ChatGPT",
+            "CHATGPT_ACCESS_TOKEN",
+            "codex://gpt-5-codex",
+            "Plus/Pro: импорт из Codex CLI",
+        ),
+        (
+            "Gemini",
+            "GEMINI_API_KEY",
+            "gemini://gemini-2.5-pro",
+            "AI Studio: ключ/вставка",
+        ),
+        (
+            "OpenCode",
+            "OPENCODE_API_KEY",
+            "zen://gpt-5.3-codex",
+            "Go/Zen: импорт из opencode auth.json",
+        ),
+        (
+            "Google",
+            "GOOGLE_OAUTH_ACCESS_TOKEN",
+            "google://gemini-2.5-pro",
+            "gemini-cli OAuth: Code Assist",
+        ),
     ] {
         let state = match ks.get(env) {
             Some(_) => "подключено ✓",
@@ -1572,14 +1795,22 @@ fn cmd_rpc(provider: Option<String>, mock: bool, workspace: &PathBuf) -> i32 {
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
-            let _ = writeln!(out, "{}", serde_json::json!({"t":"error","error":"не NDJSON"}));
+            let _ = writeln!(
+                out,
+                "{}",
+                serde_json::json!({"t":"error","error":"не NDJSON"})
+            );
             let _ = out.flush();
             continue;
         };
         match v["op"].as_str() {
             Some("chat") => {
                 let Some(task) = v["task"].as_str().map(str::to_string) else {
-                    let _ = writeln!(out, "{}", serde_json::json!({"t":"error","error":"нужно поле task"}));
+                    let _ = writeln!(
+                        out,
+                        "{}",
+                        serde_json::json!({"t":"error","error":"нужно поле task"})
+                    );
                     let _ = out.flush();
                     continue;
                 };
@@ -1623,42 +1854,61 @@ fn cmd_rpc(provider: Option<String>, mock: bool, workspace: &PathBuf) -> i32 {
                 });
                 match outcome {
                     Ok(o) => {
-                        let _ = writeln!(out, "{}", serde_json::json!({
-                            "t":"final","done":o.done,"session":o.session_id,
-                            "turns":o.turns,"tokens":o.tokens,"skill":o.skill,
-                            "final":o.final_text,
-                        }));
+                        let _ = writeln!(
+                            out,
+                            "{}",
+                            serde_json::json!({
+                                "t":"final","done":o.done,"session":o.session_id,
+                                "turns":o.turns,"tokens":o.tokens,"skill":o.skill,
+                                "final":o.final_text,
+                            })
+                        );
                     }
                     Err(e) => {
-                        let _ = writeln!(out, "{}", serde_json::json!({"t":"error","error":e.to_string()}));
+                        let _ = writeln!(
+                            out,
+                            "{}",
+                            serde_json::json!({"t":"error","error":e.to_string()})
+                        );
                     }
                 }
                 let _ = out.flush();
             }
             Some("sessions") => {
                 let list = sint_agent::list_sessions(&workspace.join(".sint").join("sessions"));
-                let _ = writeln!(out, "{}", serde_json::json!({"t":"sessions","sessions":list}));
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    serde_json::json!({"t":"sessions","sessions":list})
+                );
                 let _ = out.flush();
             }
             Some("skills") => {
                 let (skills, _) = sint_skills::load_dir(&workspace.join(".sint").join("skills"));
-                let _ = writeln!(out, "{}", serde_json::json!({
-                    "t":"skills",
-                    "skills": skills.iter().map(|s| serde_json::json!({
-                        "name": s.name, "enabled": s.enabled, "uses": s.stats.uses,
-                    })).collect::<Vec<_>>(),
-                }));
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    serde_json::json!({
+                        "t":"skills",
+                        "skills": skills.iter().map(|s| serde_json::json!({
+                            "name": s.name, "enabled": s.enabled, "uses": s.stats.uses,
+                        })).collect::<Vec<_>>(),
+                    })
+                );
                 let _ = out.flush();
             }
             _ => {
-                let _ = writeln!(out, "{}", serde_json::json!({"t":"error","error":"неизвестный op (chat|sessions|skills)"}));
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    serde_json::json!({"t":"error","error":"неизвестный op (chat|sessions|skills)"})
+                );
                 let _ = out.flush();
             }
         }
     }
     0
 }
-
 
 // ━━━━━━━━━━━━━━━━ BREV-clause ━━━━━━━━━━━━━━━━
 
@@ -1676,15 +1926,17 @@ enum BrevOp {
         max_depth: u64,
     },
     /// Проверить разбор без выполнения (диагностика с кодом E-PARSE).
-    Check {
-        file: PathBuf,
-    },
+    Check { file: PathBuf },
 }
 
 fn cmd_brev(op: BrevOp) -> i32 {
     use std::sync::mpsc;
     match op {
-        BrevOp::Run { file, fuel, max_depth } => {
+        BrevOp::Run {
+            file,
+            fuel,
+            max_depth,
+        } => {
             let src = match std::fs::read_to_string(&file) {
                 Ok(s) => s,
                 Err(e) => {
@@ -1749,7 +2001,6 @@ fn cmd_brev(op: BrevOp) -> i32 {
     }
 }
 
-
 // ━━━━━━━━━━━━━━━━ боты (CLI поверх .sint/bots.json) ━━━━━━━━━━━━━━━━
 
 #[derive(clap::Subcommand)]
@@ -1805,19 +2056,39 @@ fn cmd_bots(op: BotsOp) -> i32 {
                     b.name,
                     b.color,
                     b.max_turns,
-                    b.provider.clone().unwrap_or_else(|| "серверный провайдер".into()),
-                    if b.budget_tokens > 0 { format!(" ≤{} ток.", b.budget_tokens) } else { String::new() },
+                    b.provider
+                        .clone()
+                        .unwrap_or_else(|| "серверный провайдер".into()),
+                    if b.budget_tokens > 0 {
+                        format!(" ≤{} ток.", b.budget_tokens)
+                    } else {
+                        String::new()
+                    },
                     b.system.chars().take(60).collect::<String>()
                 );
             }
             0
         }
-        BotsOp::Add { name, system, provider, skills, max_turns, budget_tokens, color, workspace } => {
+        BotsOp::Add {
+            name,
+            system,
+            provider,
+            skills,
+            max_turns,
+            budget_tokens,
+            color,
+            workspace,
+        } => {
             let bot = sint_webui::bots::Bot {
                 name,
                 system,
                 provider: (!provider.is_empty()).then_some(provider),
-                skills: skills.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
+                skills: skills
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect(),
                 max_turns,
                 budget_tokens,
                 color,
@@ -1837,22 +2108,20 @@ fn cmd_bots(op: BotsOp) -> i32 {
                 }
             }
         }
-        BotsOp::Rm { name, workspace } => {
-            match sint_webui::bots::delete(&workspace, &name) {
-                Ok(true) => {
-                    println!("удалён: {name}");
-                    0
-                }
-                Ok(false) => {
-                    eprintln!("бот не найден: {name}");
-                    1
-                }
-                Err(e) => {
-                    eprintln!("{e}");
-                    1
-                }
+        BotsOp::Rm { name, workspace } => match sint_webui::bots::delete(&workspace, &name) {
+            Ok(true) => {
+                println!("удалён: {name}");
+                0
             }
-        }
+            Ok(false) => {
+                eprintln!("бот не найден: {name}");
+                1
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        },
     }
 }
 
@@ -1869,9 +2138,14 @@ mod convenience_tests {
         ks.set("CLAUDE_OAUTH_TOKEN", "sk-ant-oat01-t").unwrap();
         ks.set("GEMINI_API_KEY", "AIza-t").unwrap();
         let specs = available_specs(&dir);
-        assert!(specs.iter().any(|(s, src)| s == "claude://claude-sonnet-4-5" && src.contains("Claude")));
+        assert!(specs
+            .iter()
+            .any(|(s, src)| s == "claude://claude-sonnet-4-5" && src.contains("Claude")));
         assert!(specs.iter().any(|(s, _)| s == "gemini://gemini-2.5-pro"));
-        assert!(!specs.iter().any(|(s, _)| s.starts_with("openai://")), "ключа OpenAI нет");
+        assert!(
+            !specs.iter().any(|(s, _)| s.starts_with("openai://")),
+            "ключа OpenAI нет"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

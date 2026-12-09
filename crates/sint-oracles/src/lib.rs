@@ -18,7 +18,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use sint_brev::{Node, ParseError};
-use sint_contracts::{Invariant, InvKind, OracleSpec, StageTag};
+use sint_contracts::{InvKind, Invariant, OracleSpec, StageTag};
 use sint_homeo::Tabu;
 
 /// Ступень Sieve.
@@ -138,7 +138,14 @@ impl SieveResult {
         self.first_fail().map(|v| {
             let mut s = format!("{} [{}]: {}", v.stage.as_str(), v.oracle_id, v.summary);
             if let Some(d) = &v.detail {
-                let tail: String = d.chars().rev().take(600).collect::<String>().chars().rev().collect();
+                let tail: String = d
+                    .chars()
+                    .rev()
+                    .take(600)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect();
                 s.push_str("\n");
                 s.push_str(&tail);
             }
@@ -161,7 +168,10 @@ impl Sieve {
             let failed = !v.pass;
             verdicts.push(v);
             if failed {
-                return SieveResult { verdicts, failed: true };
+                return SieveResult {
+                    verdicts,
+                    failed: true,
+                };
             }
         }
 
@@ -170,7 +180,10 @@ impl Sieve {
         let failed = !v.pass;
         verdicts.push(v);
         if failed {
-            return SieveResult { verdicts, failed: true };
+            return SieveResult {
+                verdicts,
+                failed: true,
+            };
         }
 
         // 3. Границы контракта.
@@ -178,21 +191,29 @@ impl Sieve {
         let failed = !v.pass;
         verdicts.push(v);
         if failed {
-            return SieveResult { verdicts, failed: true };
+            return SieveResult {
+                verdicts,
+                failed: true,
+            };
         }
 
         // 4-6. Командные ступени в порядке, заданном контрактом.
         for spec in env.specs {
             let v = match spec {
-                OracleSpec::Command { .. } | OracleSpec::Pytest { .. } | OracleSpec::Lean { .. } => {
-                    command_check(spec, env.workdir)
+                OracleSpec::Command { .. }
+                | OracleSpec::Pytest { .. }
+                | OracleSpec::Lean { .. } => command_check(spec, env.workdir),
+                OracleSpec::Lines { .. } | OracleSpec::Bytes { .. } => {
+                    metrics_check(spec, cand.files)
                 }
-                OracleSpec::Lines { .. } | OracleSpec::Bytes { .. } => metrics_check(spec, cand.files),
             };
             let failed = !v.pass;
             verdicts.push(v);
             if failed {
-                return SieveResult { verdicts, failed: true };
+                return SieveResult {
+                    verdicts,
+                    failed: true,
+                };
             }
         }
 
@@ -351,7 +372,11 @@ fn metrics_check(spec: &OracleSpec, files: &[ArtifactFile]) -> Verdict {
                     None,
                 )
             } else {
-                Verdict::ok(Stage::Metrics, "max-lines", format!("строк {lines} ≤ {max}"))
+                Verdict::ok(
+                    Stage::Metrics,
+                    "max-lines",
+                    format!("строк {lines} ≤ {max}"),
+                )
             }
         }
         OracleSpec::Bytes { max } => {
@@ -485,8 +510,14 @@ mod tests {
     #[test]
     fn boundary_must_and_must_not() {
         let invs = vec![
-            Invariant { kind: InvKind::MustContain, value: "def solve".into() },
-            Invariant { kind: InvKind::MustNotContain, value: "eval(".into() },
+            Invariant {
+                kind: InvKind::MustContain,
+                value: "def solve".into(),
+            },
+            Invariant {
+                kind: InvKind::MustNotContain,
+                value: "eval(".into(),
+            },
         ];
         let f = files("def solve(n):\n    return []\n");
         let v = boundary_check(&invs, &f);
@@ -531,7 +562,11 @@ mod tests {
     fn command_runs_without_shell() {
         let dir = std::env::temp_dir();
         let (code, _, timed_out) = run_argv(
-            &["python3".to_string(), "-c".to_string(), "print('ok')".to_string()],
+            &[
+                "python3".to_string(),
+                "-c".to_string(),
+                "print('ok')".to_string(),
+            ],
             &dir,
             10,
         );
@@ -543,7 +578,11 @@ mod tests {
     fn command_timeout_kills() {
         let dir = std::env::temp_dir();
         let (code, _, timed_out) = run_argv(
-            &["python3".to_string(), "-c".to_string(), "import time; time.sleep(5)".to_string()],
+            &[
+                "python3".to_string(),
+                "-c".to_string(),
+                "import time; time.sleep(5)".to_string(),
+            ],
             &dir,
             1,
         );
@@ -569,7 +608,11 @@ mod tests {
         };
         let r = Sieve::run(&cand, &env);
         assert!(r.failed);
-        assert_eq!(r.verdicts.len(), 2, "Syntax PASS + Tabu FAIL, дальше не идём");
+        assert_eq!(
+            r.verdicts.len(),
+            2,
+            "Syntax PASS + Tabu FAIL, дальше не идём"
+        );
         assert_eq!(r.verdicts[0].stage, Stage::Syntax);
         assert!(r.verdicts[0].pass);
         assert_eq!(r.verdicts[1].stage, Stage::Tabu);
@@ -579,7 +622,10 @@ mod tests {
     #[test]
     fn sieve_full_pass_and_loss() {
         let tabu = Tabu::new();
-        let invs = vec![Invariant { kind: InvKind::MustContain, value: "def solve".into() }];
+        let invs = vec![Invariant {
+            kind: InvKind::MustContain,
+            value: "def solve".into(),
+        }];
         let env = OracleEnv {
             invariants: &invs,
             specs: &[OracleSpec::Lines { max: 10 }],
@@ -587,7 +633,9 @@ mod tests {
             workdir: &std::env::temp_dir(),
         };
         let cand = Candidate {
-            brev_raw: Some("(new-file (path \"out/solve.py\") (content \"def solve(n):\\n    return []\"))"),
+            brev_raw: Some(
+                "(new-file (path \"out/solve.py\") (content \"def solve(n):\\n    return []\"))",
+            ),
             patch_bytes: b"v1",
             nodes: &[],
             files: &files("def solve(n):\n    return []"),
@@ -602,8 +650,18 @@ mod tests {
     fn loss_fraction() {
         let mut t = Tabu::new();
         t.forbid(b"q");
-        let env = OracleEnv { invariants: &[], specs: &[], tabu: &t, workdir: &std::env::temp_dir() };
-        let cand = Candidate { brev_raw: None, patch_bytes: b"q", nodes: &[], files: &files("") };
+        let env = OracleEnv {
+            invariants: &[],
+            specs: &[],
+            tabu: &t,
+            workdir: &std::env::temp_dir(),
+        };
+        let cand = Candidate {
+            brev_raw: None,
+            patch_bytes: b"q",
+            nodes: &[],
+            files: &files(""),
+        };
         let r = Sieve::run(&cand, &env);
         assert!((r.loss() - 1.0).abs() < 1e-9);
     }

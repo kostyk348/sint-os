@@ -11,7 +11,10 @@
 
 use std::cell::RefCell;
 
-use super::{sse_data, ChatRequest, ChatResponse, CurlTransport, LlmError, Provider, Role, StreamDelta, ToolCall, ToolDef, Usage};
+use super::{
+    sse_data, ChatRequest, ChatResponse, CurlTransport, LlmError, Provider, Role, StreamDelta,
+    ToolCall, ToolDef, Usage,
+};
 use serde_json::{json, Value};
 
 pub const CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
@@ -36,7 +39,12 @@ pub struct CodexProvider {
 }
 
 impl CodexProvider {
-    pub fn new(base_url: impl Into<String>, access_token: String, account_id: Option<String>, model: impl Into<String>) -> Self {
+    pub fn new(
+        base_url: impl Into<String>,
+        access_token: String,
+        account_id: Option<String>,
+        model: impl Into<String>,
+    ) -> Self {
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             access_token,
@@ -51,7 +59,11 @@ impl CodexProvider {
     }
 
     /// Указать refresh-токен и keystore для автообновления access-токена.
-    pub fn with_refresh(&mut self, refresh_token: Option<String>, keystore_path: Option<std::path::PathBuf>) -> &mut Self {
+    pub fn with_refresh(
+        &mut self,
+        refresh_token: Option<String>,
+        keystore_path: Option<std::path::PathBuf>,
+    ) -> &mut Self {
         self.refresh_token = refresh_token.filter(|t| !t.is_empty());
         self.keystore_path = keystore_path;
         self
@@ -60,7 +72,10 @@ impl CodexProvider {
     fn headers(&self) -> Vec<(String, String)> {
         let mut h = vec![
             ("Content-Type".to_string(), "application/json".to_string()),
-            ("Authorization".to_string(), format!("Bearer {}", self.access_token)),
+            (
+                "Authorization".to_string(),
+                format!("Bearer {}", self.access_token),
+            ),
         ];
         if let Some(id) = &self.account_id {
             h.push(("ChatGPT-Account-Id".to_string(), id.clone()));
@@ -91,7 +106,12 @@ impl CodexProvider {
         format!("{}/{}", self.base_url.trim_end_matches('/'), path)
     }
 
-    fn post_stream(&mut self, url: &str, body: &str, on_line: &mut dyn FnMut(&str)) -> Result<String, LlmError> {
+    fn post_stream(
+        &mut self,
+        url: &str,
+        body: &str,
+        on_line: &mut dyn FnMut(&str),
+    ) -> Result<String, LlmError> {
         let headers = self.headers();
         let transport = self.transport.clone();
         transport.post(url, &headers, body, Some(&mut *on_line))
@@ -102,7 +122,8 @@ impl CodexProvider {
     pub fn refresh_access_token(&mut self) -> Result<String, LlmError> {
         let Some(rt) = self.refresh_token.clone() else {
             return Err(LlmError::NoKey(
-                "refresh_token отсутствует: подключите учётку заново (GUI «Подключения» → импорт)".into(),
+                "refresh_token отсутствует: подключите учётку заново (GUI «Подключения» → импорт)"
+                    .into(),
             ));
         };
         let body = json!({
@@ -121,12 +142,19 @@ impl CodexProvider {
             .map_err(|e| LlmError::Parse(format!("токен-ответ: {e}")))?;
         let new_access = v["access_token"]
             .as_str()
-            .ok_or_else(|| LlmError::Parse(format!("в токен-ответе нет access_token: {}", &raw[..raw.len().min(200)])))?
+            .ok_or_else(|| {
+                LlmError::Parse(format!(
+                    "в токен-ответе нет access_token: {}",
+                    &raw[..raw.len().min(200)]
+                ))
+            })?
             .to_string();
         self.access_token = new_access.clone();
         // Пересохраняем в keys.env, чтобы пережило процесс.
         if let Some(path) = &self.keystore_path {
-            let ks = super::KeyStore { path: Some(path.clone()) };
+            let ks = super::KeyStore {
+                path: Some(path.clone()),
+            };
             let _ = ks.set("CHATGPT_ACCESS_TOKEN", &new_access);
             if let Some(nt) = v["refresh_token"].as_str() {
                 let _ = ks.set("CHATGPT_REFRESH_TOKEN", nt);
@@ -265,7 +293,10 @@ impl CodexStreamAcc {
             "response.output_item.added" => {
                 if v["item"]["type"].as_str() == Some("function_call") {
                     self.current_call = Some((
-                        v["item"]["call_id"].as_str().unwrap_or_default().to_string(),
+                        v["item"]["call_id"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
                         v["item"]["name"].as_str().unwrap_or_default().to_string(),
                         String::new(),
                     ));
@@ -283,12 +314,22 @@ impl CodexStreamAcc {
                 // (аргументы берём из done-item, а не из накопленных дельт —
                 // так надёжнее при пропуске событий).
                 if v["item"]["type"].as_str() == Some("function_call") {
-                    let id = v["item"]["call_id"].as_str().unwrap_or_default().to_string();
+                    let id = v["item"]["call_id"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string();
                     let name = v["item"]["name"].as_str().unwrap_or_default().to_string();
-                    let args = v["item"]["arguments"].as_str().map(str::to_string).unwrap_or_default();
+                    let args = v["item"]["arguments"]
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_default();
                     self.current_call = None;
                     if !name.is_empty() {
-                        self.calls.push(ToolCall { id, name, arguments: args });
+                        self.calls.push(ToolCall {
+                            id,
+                            name,
+                            arguments: args,
+                        });
                     }
                 }
                 None
@@ -379,13 +420,19 @@ impl Provider for CodexProvider {
                     *acc.borrow_mut() = CodexStreamAcc::default();
                     raw = self.post_stream(&url, &body, &mut on_line)?;
                 } else {
-                    return Err(LlmError::Http { status: 401, body: excerpt });
+                    return Err(LlmError::Http {
+                        status: 401,
+                        body: excerpt,
+                    });
                 }
             }
         }
         let a = acc.into_inner();
         if let Some(msg) = a.failed {
-            return Err(LlmError::Http { status: 400, body: msg });
+            return Err(LlmError::Http {
+                status: 400,
+                body: msg,
+            });
         }
         if a.is_empty() {
             return Err(LlmError::Parse(format!(
@@ -413,7 +460,11 @@ mod tests {
                 Message::user("привет"),
                 Message::assistant_with_calls(
                     "",
-                    vec![ToolCall { id: "c1".into(), name: "bash".into(), arguments: r#"{"cmd":"ls"}"#.into() }],
+                    vec![ToolCall {
+                        id: "c1".into(),
+                        name: "bash".into(),
+                        arguments: r#"{"cmd":"ls"}"#.into(),
+                    }],
                 ),
                 Message::tool("c1", "bash", "a.py"),
             ],
@@ -437,7 +488,11 @@ mod tests {
         assert_eq!(b["store"], json!(false));
         assert_eq!(b["instructions"], json!("Ты краткий ассистент."));
         let items = b["input"].as_array().unwrap();
-        assert_eq!(items.len(), 3, "user + function_call + function_call_output");
+        assert_eq!(
+            items.len(),
+            3,
+            "user + function_call + function_call_output"
+        );
         assert_eq!(items[0]["content"][0]["type"], json!("input_text"));
         assert_eq!(items[1]["type"], json!("function_call"));
         assert_eq!(items[2]["type"], json!("function_call_output"));
@@ -446,19 +501,27 @@ mod tests {
         assert_eq!(b["tools"][0]["name"], json!("bash"));
         // заголовки: Bearer + ChatGPT-Account-Id
         let h = p.headers();
-        assert!(h.iter().any(|(k, v)| k == "Authorization" && v == "Bearer tok"));
-        assert!(h.iter().any(|(k, v)| k == "ChatGPT-Account-Id" && v == "acc"));
+        assert!(h
+            .iter()
+            .any(|(k, v)| k == "Authorization" && v == "Bearer tok"));
+        assert!(h
+            .iter()
+            .any(|(k, v)| k == "ChatGPT-Account-Id" && v == "acc"));
     }
 
     #[test]
     fn stream_acc_text_and_tools() {
         let mut acc = CodexStreamAcc::default();
-        let d1 = acc.feed(r#"{"type":"response.output_text.delta","delta":"при"}"#).unwrap();
+        let d1 = acc
+            .feed(r#"{"type":"response.output_text.delta","delta":"при"}"#)
+            .unwrap();
         let _ = acc.feed(r#"{"type":"response.output_text.delta","delta":"вет"}"#);
         assert_eq!(d1, "при");
         let _ = acc.feed(r#"{"type":"response.output_item.added","item":{"type":"function_call","call_id":"c9","name":"write_file"}}"#);
-        let _ = acc.feed(r#"{"type":"response.function_call_arguments.delta","delta":"{\"path\":"}"#);
-        let _ = acc.feed(r#"{"type":"response.function_call_arguments.delta","delta":"\"a.py\"}"}"#);
+        let _ =
+            acc.feed(r#"{"type":"response.function_call_arguments.delta","delta":"{\"path\":"}"#);
+        let _ =
+            acc.feed(r#"{"type":"response.function_call_arguments.delta","delta":"\"a.py\"}"}"#);
         let _ = acc.feed(r#"{"type":"response.output_item.done","item":{"type":"function_call","call_id":"c9","name":"write_file","arguments":"{\"path\":\"a.py\"}"}}"#);
         let _ = acc.feed(r#"{"type":"response.completed","response":{"usage":{"input_tokens":11,"output_tokens":7},"output":[]}}"#);
         let r = acc.finish("gpt-5-codex");
@@ -487,9 +550,19 @@ mod tests {
 
     #[test]
     fn error_excerpt_detection() {
-        assert_eq!(error_excerpt(r#"{"error":{"message":"token expired"}}"#).as_deref(), Some("token expired"));
-        assert_eq!(error_excerpt(r#"{"detail": "unauthorized"}"#).as_deref(), Some("unauthorized"));
+        assert_eq!(
+            error_excerpt(r#"{"error":{"message":"token expired"}}"#).as_deref(),
+            Some("token expired")
+        );
+        assert_eq!(
+            error_excerpt(r#"{"detail": "unauthorized"}"#).as_deref(),
+            Some("unauthorized")
+        );
         assert_eq!(error_excerpt(""), None);
-        assert_eq!(error_excerpt("event: ping\ndata: {}"), None, "SSE — не ошибка");
+        assert_eq!(
+            error_excerpt("event: ping\ndata: {}"),
+            None,
+            "SSE — не ошибка"
+        );
     }
 }

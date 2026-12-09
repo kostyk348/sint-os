@@ -1,7 +1,10 @@
 //! Провайдер OpenAI-совместимого Chat Completions API (включая локальные
 //! серверы llama.cpp / ollama / OpenRouter / dso-ai-runtime).
 
-use super::{sse_data, ChatRequest, ChatResponse, CurlTransport, LlmError, Provider, Role, StreamDelta, ToolCall, ToolDef, Usage};
+use super::{
+    sse_data, ChatRequest, ChatResponse, CurlTransport, LlmError, Provider, Role, StreamDelta,
+    ToolCall, ToolDef, Usage,
+};
 use serde_json::{json, Value};
 
 pub struct OpenAiProvider {
@@ -17,7 +20,11 @@ pub struct OpenAiProvider {
 }
 
 impl OpenAiProvider {
-    pub fn new(base_url: impl Into<String>, api_key: Option<String>, model: impl Into<String>) -> Self {
+    pub fn new(
+        base_url: impl Into<String>,
+        api_key: Option<String>,
+        model: impl Into<String>,
+    ) -> Self {
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             api_key,
@@ -99,7 +106,9 @@ impl OpenAiProvider {
         let out = super::with_retry(3, move |_| transport.post(&url, &headers, &body, None))?;
         if let Some(idx) = out.find("\"error\"") {
             let tail = &out[idx.saturating_sub(1)..];
-            if serde_json::from_str::<Value>(out.trim()).map(|v| !v["error"].is_null()).unwrap_or(false)
+            if serde_json::from_str::<Value>(out.trim())
+                .map(|v| !v["error"].is_null())
+                .unwrap_or(false)
                 || tail.len() < out.len()
             {
                 return Err(Self::error_from(&out));
@@ -159,7 +168,9 @@ impl Provider for OpenAiProvider {
                     saw_error = true;
                 }
                 if let Some(t) = &acc.last_delta {
-                    on_delta(StreamDelta { text: Some(t.clone()) });
+                    on_delta(StreamDelta {
+                        text: Some(t.clone()),
+                    });
                 }
                 acc.last_delta = None;
             };
@@ -249,7 +260,10 @@ pub fn parse_openai_response(out: &str) -> Result<ChatResponse, LlmError> {
     let v: Value = serde_json::from_str(out.trim())
         .map_err(|e| LlmError::Parse(format!("ответ не JSON: {e}")))?;
     if !v["error"].is_null() {
-        let msg = v["error"]["message"].as_str().unwrap_or("ошибка API").to_string();
+        let msg = v["error"]["message"]
+            .as_str()
+            .unwrap_or("ошибка API")
+            .to_string();
         return Err(LlmError::Http {
             status: v["error"]["status_code"].as_u64().unwrap_or(500) as u32,
             body: msg,
@@ -268,7 +282,10 @@ pub fn parse_openai_response(out: &str) -> Result<ChatResponse, LlmError> {
                     .as_str()
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("call_{i}")),
-                name: tc["function"]["name"].as_str().unwrap_or_default().to_string(),
+                name: tc["function"]["name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
                 arguments: tc["function"]["arguments"]
                     .as_str()
                     .unwrap_or("{}")
@@ -278,7 +295,10 @@ pub fn parse_openai_response(out: &str) -> Result<ChatResponse, LlmError> {
     }
     let usage = v["usage"].as_object().map(|u| Usage {
         input_tokens: u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0),
-        output_tokens: u.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0),
+        output_tokens: u
+            .get("completion_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
     });
     Ok(ChatResponse {
         content,
@@ -326,7 +346,10 @@ pub fn openai_stream_line(acc: &mut OpenAiStreamAcc, line: &str) -> Option<Strin
     if let Some(u) = v["usage"].as_object() {
         acc.usage = Some(Usage {
             input_tokens: u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0),
-            output_tokens: u.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0),
+            output_tokens: u
+                .get("completion_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
         });
     }
     let choice = match v["choices"].get(0) {
@@ -374,7 +397,11 @@ impl OpenAiStreamAcc {
             .map(|(i, (id, name, args))| ToolCall {
                 id: id.clone().unwrap_or_else(|| format!("call_{i}")),
                 name: name.clone().unwrap_or_default(),
-                arguments: if args.is_empty() { "{}".into() } else { args.clone() },
+                arguments: if args.is_empty() {
+                    "{}".into()
+                } else {
+                    args.clone()
+                },
             })
             .collect();
         ChatResponse {
@@ -402,7 +429,11 @@ mod tests {
                 Message::user("привет"),
                 Message::assistant_with_calls(
                     "",
-                    vec![ToolCall { id: "c1".into(), name: "bash".into(), arguments: "{\"a\":1}".into() }],
+                    vec![ToolCall {
+                        id: "c1".into(),
+                        name: "bash".into(),
+                        arguments: "{\"a\":1}".into(),
+                    }],
                 ),
                 Message::tool("c1", "bash", "exit=0"),
             ],
@@ -418,7 +449,10 @@ mod tests {
         let body = p.request_body(&req, false);
         assert_eq!(body["messages"][0]["role"], "system");
         assert_eq!(body["messages"][1]["role"], "user");
-        assert_eq!(body["messages"][2]["tool_calls"][0]["function"]["name"], "bash");
+        assert_eq!(
+            body["messages"][2]["tool_calls"][0]["function"]["name"],
+            "bash"
+        );
         assert_eq!(body["messages"][3]["role"], "tool");
         assert_eq!(body["tools"][0]["type"], "function");
         assert_eq!(body["max_tokens"], 1024);

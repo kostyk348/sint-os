@@ -19,8 +19,8 @@
 //! ```
 
 use serde::Serialize;
-use std::fmt;
 use sint_brev::{self, Brev};
+use std::fmt;
 
 /// Тип целевого артефакта (Spec2Artifact: от кода до документов и расчётов).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -92,7 +92,9 @@ pub enum StageTag {
 #[derive(Clone, Debug, Serialize)]
 pub enum OracleSpec {
     /// pytest-проверка: `python3 -m pytest <path> -x -q` в песочнице.
-    Pytest { path: String },
+    Pytest {
+        path: String,
+    },
     /// Произвольная команда без shell (argv после разбиения по пробелам).
     Command {
         argv: Vec<String>,
@@ -101,10 +103,16 @@ pub enum OracleSpec {
         stage: StageTag,
     },
     /// Формальная проверка Lean 4: `lean <path>`.
-    Lean { path: String },
+    Lean {
+        path: String,
+    },
     /// Метрики артефакта: ограничения на размер.
-    Lines { max: usize },
-    Bytes { max: usize },
+    Lines {
+        max: usize,
+    },
+    Bytes {
+        max: usize,
+    },
 }
 
 impl OracleSpec {
@@ -188,9 +196,7 @@ pub fn parse(src: &str) -> Result<Contract, ContractError> {
     let root = items
         .iter()
         .find(|v| v.head() == Some("contract"))
-        .ok_or_else(|| {
-            ContractError::Validation("не найден узел (contract …)".into())
-        })?;
+        .ok_or_else(|| ContractError::Validation("не найден узел (contract …)".into()))?;
     let l = root.list().expect("contract — список");
 
     let id = sint_brev::section_str(l, "id")
@@ -211,9 +217,8 @@ pub fn parse(src: &str) -> Result<Contract, ContractError> {
     for v in l {
         if let Some(il) = v.list() {
             if il.first().and_then(|b| b.atom()) == Some("input") {
-                let p = sint_brev::section_str(il, "path").ok_or_else(|| {
-                    ContractError::Validation("input: нет (path \"…\")".into())
-                })?;
+                let p = sint_brev::section_str(il, "path")
+                    .ok_or_else(|| ContractError::Validation("input: нет (path \"…\")".into()))?;
                 let c = sint_brev::section_str(il, "content").unwrap_or_default();
                 inputs.push((p, c));
             }
@@ -225,13 +230,22 @@ pub fn parse(src: &str) -> Result<Contract, ContractError> {
         if let Some(il) = v.list() {
             if il.first().and_then(|b| b.atom()) == Some("invariant") {
                 if let Some(mc) = sint_brev::section_str(il, "must-contain") {
-                    invariants.push(Invariant { kind: InvKind::MustContain, value: mc });
+                    invariants.push(Invariant {
+                        kind: InvKind::MustContain,
+                        value: mc,
+                    });
                 }
                 if let Some(mn) = sint_brev::section_str(il, "must-not-contain") {
-                    invariants.push(Invariant { kind: InvKind::MustNotContain, value: mn });
+                    invariants.push(Invariant {
+                        kind: InvKind::MustNotContain,
+                        value: mn,
+                    });
                 }
                 if let Some(note) = sint_brev::section_str(il, "note") {
-                    invariants.push(Invariant { kind: InvKind::Note, value: note });
+                    invariants.push(Invariant {
+                        kind: InvKind::Note,
+                        value: note,
+                    });
                 }
             }
         }
@@ -259,10 +273,7 @@ pub fn parse(src: &str) -> Result<Contract, ContractError> {
                             _ => None,
                         })
                         .unwrap_or_default();
-                    let argv: Vec<String> = cmd
-                        .split_whitespace()
-                        .map(|s| s.to_string())
-                        .collect();
+                    let argv: Vec<String> = cmd.split_whitespace().map(|s| s.to_string()).collect();
                     if argv.is_empty() {
                         return Err(ContractError::Validation(
                             "oracle: пустая (command \"…\")".into(),
@@ -271,8 +282,8 @@ pub fn parse(src: &str) -> Result<Contract, ContractError> {
                     // Параметры лежат внутри подсписка (command "…" (expect-exit 0) …).
                     let expect_exit =
                         sint_brev::section_num(cmd_body, "expect-exit").unwrap_or(0.0) as i32;
-                    let timeout_s = sint_brev::section_num(cmd_body, "timeout")
-                        .unwrap_or(60.0) as u64;
+                    let timeout_s =
+                        sint_brev::section_num(cmd_body, "timeout").unwrap_or(60.0) as u64;
                     let stage = sint_brev::section_str(cmd_body, "stage")
                         .map(|s| match s.as_str() {
                             "fast" => StageTag::Fast,
@@ -344,7 +355,11 @@ pub fn parse(src: &str) -> Result<Contract, ContractError> {
     Ok(Contract {
         id,
         goal,
-        artifact: ArtifactSpec { kind, language, path },
+        artifact: ArtifactSpec {
+            kind,
+            language,
+            path,
+        },
         inputs,
         invariants,
         oracles,
@@ -401,7 +416,12 @@ mod tests {
   (oracle (command "cargo check" (expect-exit 0) (timeout 30) (stage fast))))"#;
         let c = parse(src).unwrap();
         match &c.oracles[0] {
-            OracleSpec::Command { argv, expect_exit, timeout_s, stage } => {
+            OracleSpec::Command {
+                argv,
+                expect_exit,
+                timeout_s,
+                stage,
+            } => {
                 assert_eq!(
                     argv.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
                     vec!["cargo", "check"]
@@ -416,7 +436,8 @@ mod tests {
 
     #[test]
     fn missing_goal_is_validation_error() {
-        let src = r#"(contract (id "t") (artifact (kind code) (path "a.py")) (oracle (pytest "t.py")))"#;
+        let src =
+            r#"(contract (id "t") (artifact (kind code) (path "a.py")) (oracle (pytest "t.py")))"#;
         let err = parse(src).unwrap_err();
         assert!(matches!(err, ContractError::Validation(_)));
     }
@@ -429,6 +450,9 @@ mod tests {
   (oracle (metric (max-bytes 100))))"#;
         let c = parse(src).unwrap();
         assert_eq!(c.budget.max_steps, 16, "дефолтный бюджет");
-        assert_eq!(c.workers.mutator[0].0, "scripted://demo", "дефолтный воркер");
+        assert_eq!(
+            c.workers.mutator[0].0, "scripted://demo",
+            "дефолтный воркер"
+        );
     }
 }

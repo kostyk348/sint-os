@@ -4,7 +4,7 @@
 //! * `openai://model[@base]` — OpenAI и все совместимые (llama.cpp, ollama,
 //!   OpenRouter, dso-ai-runtime), ключ в `OPENAI_API_KEY`;
 //! * `anthropic://model[@base]` — Messages API, ключ в `ANTHROPIC_API_KEY`;
-//! * `local://model@base` — OpenAI-совместимый без обязательного ключа;
+//! * `zen://model` — подписка OpenCode Go/Zen (chat + usage-окна 5h/7d/month);
 //! * `mock://demo` — детерминированный сценарий для тестов/E2E без сети.
 //!
 //! Возможности: tool-calling (единая модель сообщений), SSE-стриминг текста,
@@ -19,10 +19,12 @@ pub mod gemini;
 pub mod mock;
 pub mod models;
 pub mod openai;
+pub mod zen;
 
 pub use anthropic::AnthropicProvider;
 pub use mock::{MockProvider, MockTurn};
 pub use openai::OpenAiProvider;
+pub use zen::{GoUsage, GoWindow, ZenProvider};
 
 use std::fmt;
 use std::path::PathBuf;
@@ -74,15 +76,31 @@ impl Default for Message {
 
 impl Message {
     pub fn system(content: impl Into<String>) -> Self {
-        Self { role: Role::System, content: content.into(), ..Default::default() }
+        Self {
+            role: Role::System,
+            content: content.into(),
+            ..Default::default()
+        }
     }
     pub fn user(content: impl Into<String>) -> Self {
-        Self { role: Role::User, content: content.into(), ..Default::default() }
+        Self {
+            role: Role::User,
+            content: content.into(),
+            ..Default::default()
+        }
     }
     pub fn assistant(content: impl Into<String>) -> Self {
-        Self { role: Role::Assistant, content: content.into(), ..Default::default() }
+        Self {
+            role: Role::Assistant,
+            content: content.into(),
+            ..Default::default()
+        }
     }
-    pub fn tool(id: impl Into<String>, name: impl Into<String>, content: impl Into<String>) -> Self {
+    pub fn tool(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        content: impl Into<String>,
+    ) -> Self {
         Self {
             role: Role::Tool,
             content: content.into(),
@@ -92,7 +110,12 @@ impl Message {
         }
     }
     pub fn assistant_with_calls(content: impl Into<String>, tool_calls: Vec<ToolCall>) -> Self {
-        Self { role: Role::Assistant, content: content.into(), tool_calls, ..Default::default() }
+        Self {
+            role: Role::Assistant,
+            content: content.into(),
+            tool_calls,
+            ..Default::default()
+        }
     }
 }
 
@@ -118,7 +141,10 @@ impl Usage {
     /// Оценка «байты/4», когда API не вернул usage.
     pub fn estimate(text: &str) -> Self {
         let t = (text.len() as u64 / 4).max(1);
-        Self { input_tokens: 0, output_tokens: t }
+        Self {
+            input_tokens: 0,
+            output_tokens: t,
+        }
     }
 }
 
@@ -175,7 +201,11 @@ impl fmt::Display for LlmError {
         match self {
             LlmError::Transport(m) => write!(f, "транспорт: {m}"),
             LlmError::Http { status, body } => {
-                write!(f, "HTTP {status}: {}", body.chars().take(400).collect::<String>())
+                write!(
+                    f,
+                    "HTTP {status}: {}",
+                    body.chars().take(400).collect::<String>()
+                )
             }
             LlmError::NoKey(env) => write!(
                 f,
@@ -219,7 +249,9 @@ pub struct CurlTransport {
 
 impl CurlTransport {
     pub fn new(timeout_s: u64) -> Self {
-        Self { timeout_s: timeout_s.max(5) }
+        Self {
+            timeout_s: timeout_s.max(5),
+        }
     }
 
     /// Выполнить POST. Если `on_line` задан — каждая строка stdout отдаётся
@@ -245,7 +277,9 @@ impl CurlTransport {
             cmd.arg("-H").arg(format!("{k}: {v}"));
         }
         cmd.arg("--data-binary").arg("@-").arg(url);
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
 
         let mut child = cmd
             .spawn()
@@ -300,6 +334,16 @@ impl CurlTransport {
 impl CurlTransport {
     /// GET поверх curl-subprocess (листинг моделей, каталоги).
     pub fn get(&self, url: &str, headers: &[(String, String)]) -> Result<String, LlmError> {
+        Ok(self.get_with_status(url, headers)?.1)
+    }
+
+    /// GET + HTTP-код (последняя строка stdout, curl -w «%{http_code}»):
+    /// статус нужен, где 401/403 значимы (usage OpenCode Go).
+    pub fn get_with_status(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+    ) -> Result<(String, String), LlmError> {
         use std::io::Read as _;
         use std::process::{Command, Stdio};
 
@@ -312,7 +356,7 @@ impl CurlTransport {
         for (k, v) in headers {
             cmd.arg("-H").arg(format!("{k}: {v}"));
         }
-        cmd.arg(url);
+        cmd.arg("-w").arg("\n%{http_code}").arg(url);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd
             .spawn()
@@ -324,11 +368,19 @@ impl CurlTransport {
             .ok_or_else(|| LlmError::Transport("нет stdout".into()))?
             .read_to_string(&mut out)
             .map_err(|e| LlmError::Transport(format!("чтение ответа: {e}")))?;
-        let status = child.wait().map_err(|e| LlmError::Transport(format!("curl: {e}")))?;
+        let status = child
+            .wait()
+            .map_err(|e| LlmError::Transport(format!("curl: {e}")))?;
         if !status.success() && out.trim().is_empty() {
             return Err(LlmError::Transport(format!("curl exit {status}: {url}")));
         }
-        Ok(out)
+        let (text, code) = match out.trim_end().rsplit_once('\n') {
+            Some((b, c)) if c.len() == 3 && c.chars().all(|ch| ch.is_ascii_digit()) => {
+                (b.to_string(), c.to_string())
+            }
+            _ => (out, String::new()),
+        };
+        Ok((code, text))
     }
 }
 
@@ -365,7 +417,9 @@ where
 
 /// Разобрать `spec` в провайдера.
 pub fn provider_from_spec(spec: &str) -> Result<Box<dyn Provider>, LlmError> {
-    provider_from_spec_with_env(spec, &|name| std::env::var(name).ok().filter(|k| !k.is_empty()))
+    provider_from_spec_with_env(spec, &|name| {
+        std::env::var(name).ok().filter(|k| !k.is_empty())
+    })
 }
 
 /// Как `provider_from_spec`, но с настраиваемым доступом к окружению (для тестов).
@@ -435,15 +489,16 @@ pub fn provider_from_spec_with_env(
                 model,
             )))
         }
-        // Подписка OpenCode Go/Zen: OpenAI-совместимый inference с Bearer
-        // OPENCODE_API_KEY; провайдер добавит x-opencode-session (base
-        // opencode.ai/inference — см. openai.rs).
+        // Подписка OpenCode Go/Zen — нативная интеграция (как в pi-mono):
+        // chat через openai-совместимый gateway /inference/go/v1 (Bearer
+        // OPENCODE_API_KEY, User-Agent sint-os/…, x-opencode-session) +
+        // provider-native usage /usage (окна 5h/7d/month) — см. zen.rs.
         "zen" => {
             let key = env("OPENCODE_API_KEY")
                 .ok_or_else(|| LlmError::NoKey("OPENCODE_API_KEY".into()))?;
-            Ok(Box::new(OpenAiProvider::new(
+            Ok(Box::new(zen::ZenProvider::with_base(
                 base.unwrap_or_else(|| models::ZEN_BASE.into()),
-                Some(key),
+                key,
                 model,
             )))
         }
@@ -504,7 +559,11 @@ mod tests {
         let seen = std::cell::RefCell::new(Vec::new());
         let env = |n: &str| {
             seen.borrow_mut().push(n.to_string());
-            if n == "OPENROUTER_API_KEY" { Some("sk-or-key".into()) } else { None }
+            if n == "OPENROUTER_API_KEY" {
+                Some("sk-or-key".into())
+            } else {
+                None
+            }
         };
         let p = provider_from_spec_with_env(
             "openai://openrouter/auto@https://openrouter.ai/api/v1?env=OPENROUTER_API_KEY",
@@ -552,7 +611,10 @@ mod tests {
         let res3: Result<u32, LlmError> = with_retry(3, |i| {
             calls3 += 1;
             if i == 0 {
-                Err(LlmError::Http { status: 500, body: String::new() })
+                Err(LlmError::Http {
+                    status: 500,
+                    body: String::new(),
+                })
             } else {
                 Ok(7)
             }
@@ -567,20 +629,16 @@ mod tests {
         assert_eq!(p.name(), "mock");
         assert_eq!(p.model(), "scripted");
 
-        let p = provider_from_spec_with_env(
-            "local://qwen@http://127.0.0.1:8080/v1",
-            &|_| None,
-        )
-        .unwrap();
+        let p = provider_from_spec_with_env("local://qwen@http://127.0.0.1:8080/v1", &|_| None)
+            .unwrap();
         assert_eq!(p.model(), "qwen");
 
         let err = provider_from_spec_with_env("openai://gpt-4o", &|_| None);
         assert!(matches!(err, Err(LlmError::NoKey(_))));
 
-        let p = provider_from_spec_with_env(
-            "openai://gpt-4o",
-            &|n| (n == "OPENAI_API_KEY").then(|| "k".to_string()),
-        )
+        let p = provider_from_spec_with_env("openai://gpt-4o", &|n| {
+            (n == "OPENAI_API_KEY").then(|| "k".to_string())
+        })
         .unwrap();
         assert_eq!(p.name(), "openai");
 
@@ -618,7 +676,9 @@ pub struct KeyStore {
 
 impl KeyStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: Some(path.into()) }
+        Self {
+            path: Some(path.into()),
+        }
     }
 
     pub fn get(&self, name: &str) -> Option<String> {
@@ -644,7 +704,8 @@ impl KeyStore {
     }
 
     /// Записать/обновить ключ в файле (создаёт каталог, chmod 600).
-    pub fn set(&self, name: &str, value: &str) -> Result<(), std::io::Error> {        let path = self.path.clone().expect("KeyStore::set без пути");
+    pub fn set(&self, name: &str, value: &str) -> Result<(), std::io::Error> {
+        let path = self.path.clone().expect("KeyStore::set без пути");
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -710,7 +771,11 @@ mod keystore_tests {
         ks.set("SINT_TEST_KEY_A", "updated").unwrap();
         assert_eq!(ks.get("SINT_TEST_KEY_A").unwrap(), "updated");
         std::env::set_var("SINT_TEST_KEY_A", "env-value");
-        assert_eq!(ks.get("SINT_TEST_KEY_A").unwrap(), "env-value", "окружение приоритетнее");
+        assert_eq!(
+            ks.get("SINT_TEST_KEY_A").unwrap(),
+            "env-value",
+            "окружение приоритетнее"
+        );
         std::env::remove_var("SINT_TEST_KEY_A");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -722,10 +787,7 @@ mod keystore_tests {
         ks.set("ANTHROPIC_API_KEY", "k-test").unwrap();
         // anthropic:// требует ANTHROPIC_API_KEY — берём его из файла keystore:
         std::env::remove_var("ANTHROPIC_API_KEY");
-        let p = provider_from_spec_with_env(
-            "anthropic://claude-x",
-            &|n| ks.get(n),
-        );
+        let p = provider_from_spec_with_env("anthropic://claude-x", &|n| ks.get(n));
         assert!(p.is_ok(), "ключ из файла подхватился");
         let _ = std::fs::remove_dir_all(&dir);
     }

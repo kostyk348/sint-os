@@ -29,7 +29,10 @@ fn listing_error(url: &str, raw: &str, field: &str) -> crate::LlmError {
 }
 
 /// Список моделей по спеке. Ключ берётся тем же env-замыканием, что и чат.
-pub fn list_models(spec: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<String>, crate::LlmError> {
+pub fn list_models(
+    spec: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Vec<String>, crate::LlmError> {
     let (scheme, rest) = spec
         .split_once("://")
         .ok_or_else(|| crate::LlmError::Parse(format!("спека провайдера без схемы: {spec}")))?;
@@ -49,7 +52,10 @@ pub fn list_models(spec: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<V
                 "zen" => "OPENCODE_API_KEY",
                 _ => "OPENAI_API_KEY",
             };
-            let url = format!("{}/models", base.unwrap_or(default_base).trim_end_matches('/'));
+            let url = format!(
+                "{}/models",
+                base.unwrap_or(default_base).trim_end_matches('/')
+            );
             let env_name = env_name.unwrap_or_else(|| default_env.into());
             let key = env(&env_name);
             let mut headers = vec![("Accept".to_string(), "application/json".to_string())];
@@ -251,10 +257,17 @@ mod tests {
             {"name": "models/gemini-2.5-flash"},
             {"name": "models/gemini-2.5-flash-tts"}
         ]});
-        assert_eq!(gemini_models_json(&gemini), vec!["gemini-2.5-flash", "gemini-2.5-pro"]);
+        assert_eq!(
+            gemini_models_json(&gemini),
+            vec!["gemini-2.5-flash", "gemini-2.5-pro"]
+        );
         let catalog = json!({"opencode": {"models": {"gpt-5.3-codex": {}, "glm-5.2": {}, "claude-opus-5": {}}}, "mistral": {"models": {"m": {}}}});
         let oc = opencode_catalog_json(&catalog);
-        assert_eq!(oc, vec!["claude-opus-5", "glm-5.2", "gpt-5.3-codex"], "только провайдер opencode");
+        assert_eq!(
+            oc,
+            vec!["claude-opus-5", "glm-5.2", "gpt-5.3-codex"],
+            "только провайдер opencode"
+        );
         assert!(opencode_catalog_json(&json!({"mistral": {}})).is_empty());
         // отсутствие ожидаемого поля — ошибка, не пустой список
         let e = listing_error("u", r#"{"error":{"message":"invalid key"}}"#, "data");
@@ -263,9 +276,15 @@ mod tests {
 
     #[test]
     fn spec_with_model_keeps_base_and_env() {
-        assert_eq!(spec_with_model("claude://claude-sonnet-4-5", "claude-opus-5"), "claude://claude-opus-5");
         assert_eq!(
-            spec_with_model("openai://openrouter/auto@https://openrouter.ai/api/v1?env=OPENROUTER_API_KEY", "qwen/qwen3"),
+            spec_with_model("claude://claude-sonnet-4-5", "claude-opus-5"),
+            "claude://claude-opus-5"
+        );
+        assert_eq!(
+            spec_with_model(
+                "openai://openrouter/auto@https://openrouter.ai/api/v1?env=OPENROUTER_API_KEY",
+                "qwen/qwen3"
+            ),
             "openai://qwen/qwen3@https://openrouter.ai/api/v1?env=OPENROUTER_API_KEY"
         );
         assert_eq!(spec_with_model("mock://demo", "demo"), "mock://demo");
@@ -274,8 +293,12 @@ mod tests {
     #[test]
     fn static_families_no_network() {
         let env = |_: &str| None;
-        assert!(list_models("codex://gpt-5-codex", &env).unwrap().contains(&"gpt-5.3-codex".to_string()));
-        assert!(list_models("google://gemini-2.5-pro", &env).unwrap().contains(&"gemini-2.5-pro".to_string()));
+        assert!(list_models("codex://gpt-5-codex", &env)
+            .unwrap()
+            .contains(&"gpt-5.3-codex".to_string()));
+        assert!(list_models("google://gemini-2.5-pro", &env)
+            .unwrap()
+            .contains(&"gemini-2.5-pro".to_string()));
         assert_eq!(list_models("mock://demo", &env).unwrap(), vec!["demo"]);
         assert!(list_models("xxx://a", &env).is_err());
     }
@@ -306,7 +329,10 @@ mod tests {
 
     #[test]
     fn code_assist_consts() {
-        assert_eq!(gemini::CODE_ASSIST_ENDPOINT, "https://cloudcode-pa.googleapis.com");
+        assert_eq!(
+            gemini::CODE_ASSIST_ENDPOINT,
+            "https://cloudcode-pa.googleapis.com"
+        );
         assert_eq!(gemini::CODE_ASSIST_API_VERSION, "v1internal");
     }
 }
