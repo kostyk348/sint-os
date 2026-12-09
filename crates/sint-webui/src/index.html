@@ -430,14 +430,29 @@ function applyView() {
   WM.saveLayout();
 }
 function zoomAt(sx, sy, factor) {
+  // Клампим z ДО пересчёта x/y: иначе у границ (0.15/4) вид считается
+  // для неклампнутого масштаба и «уплывает» от курсора при серии зумов.
   const mx = (sx - VIEW.x) / VIEW.z, my = (sy - VIEW.y) / VIEW.z;
-  VIEW.z = VIEW.z * factor;
+  VIEW.z = Math.max(Z_MIN, Math.min(Z_MAX, VIEW.z * factor));
   VIEW.x = sx - mx * VIEW.z; VIEW.y = sy - my * VIEW.z;
   applyView();
 }
 function centerOn(w) {
   VIEW.x = desk.clientWidth / 2 - (w.state.x + w.state.w / 2) * VIEW.z;
   VIEW.y = desk.clientHeight / 2 - (w.state.y + w.state.h / 2) * VIEW.z;
+  applyView();
+}
+/* Минимальный сдвиг вида, чтобы окно целиком вошло в кадр (запас 40px) —
+   без «прыжка в центр», который дёргает камеру при каждом фокусе. */
+function bringIntoView(w) {
+  const vp = viewportWorldRect(), st = w.state, m = 40;
+  let dx = 0, dy = 0;
+  if (st.x + st.w < vp.x + m) dx = st.x + st.w - (vp.x + m);
+  else if (st.x > vp.x + vp.w - m) dx = st.x - (vp.x + vp.w - m);
+  if (st.y + st.h < vp.y + m) dy = st.y + st.h - (vp.y + m);
+  else if (st.y > vp.y + vp.h - m) dy = st.y - (vp.y + vp.h - m);
+  VIEW.x = clamp64(VIEW.x - dx * VIEW.z);
+  VIEW.y = clamp64(VIEW.y - dy * VIEW.z);
   applyView();
 }
 function fitAll() {
@@ -585,7 +600,7 @@ function focusWin(w) {
     const vp = viewportWorldRect(), st = w.state;
     const outside = st.x + st.w < vp.x + 40 || st.x > vp.x + vp.w - 40 ||
                     st.y + st.h < vp.y + 40 || st.y > vp.y + vp.h - 40;
-    if (outside) centerOn(w);
+    if (outside) bringIntoView(w);
   }
 }
 
@@ -760,9 +775,12 @@ function initCanvasInput() {
     let jumping = false;
     const jump = ev => {
       if (!mmState) return;
-      const r = mm.getBoundingClientRect();
-      const wx = mmState.minX + (ev.clientX - r.left - 4 - mmState.ox) / mmState.scale;
-      const wy = mmState.minY + (ev.clientY - r.top - 4 - mmState.oy) / mmState.scale;
+      // Rect именно КАНВЫ (у #minimap есть padding 4px): рисование идёт от
+      // (0,0) canvas — коррекция на родительский padding при малом scale
+      // давала скачки на сотни мировых единиц.
+      const rcv = (mm.querySelector('#minimap-canvas') || mm).getBoundingClientRect();
+      const wx = mmState.minX + (ev.clientX - rcv.left - mmState.ox) / mmState.scale;
+      const wy = mmState.minY + (ev.clientY - rcv.top - mmState.oy) / mmState.scale;
       VIEW.x = desk.clientWidth / 2 - wx * VIEW.z;
       VIEW.y = desk.clientHeight / 2 - wy * VIEW.z;
       applyView();
@@ -786,12 +804,17 @@ function renderMinimap() {
   const W = cv.width, H = cv.height;
   ctx.clearRect(0, 0, W, H);
   const vp = viewportWorldRect();
-  let minX = vp.x, minY = vp.y, maxX = vp.x + vp.w, maxY = vp.y + vp.h;
+  // Bounds строим по ОКНАМ (не по видовому экрану): если вид улетел в
+  // пустоту, рамка обрежется, а окна останутся читаемыми точками — «где я»
+  // показывает рамка, а не масштаб, съедающий все окна.
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, anyWin = false;
   for (const w of WM.wins.values()) {
     if (w.state.min) continue;
+    anyWin = true;
     minX = Math.min(minX, w.state.x); minY = Math.min(minY, w.state.y);
     maxX = Math.max(maxX, w.state.x + w.state.w); maxY = Math.max(maxY, w.state.y + w.state.h);
   }
+  if (!anyWin) { minX = vp.x; minY = vp.y; maxX = vp.x + vp.w; maxY = vp.y + vp.h; }
   const pad = 60;
   minX -= pad; minY -= pad; maxX += pad; maxY += pad;
   const scale = Math.min((W - 8) / (maxX - minX), (H - 8) / (maxY - minY));
@@ -808,7 +831,10 @@ function renderMinimap() {
   }
   ctx.strokeStyle = '#58a6ff';
   ctx.lineWidth = 1.5;
+  ctx.save();
+  ctx.beginPath(); ctx.rect(1, 1, W - 2, H - 2); ctx.clip();
   ctx.strokeRect(toX(vp.x), toY(vp.y), vp.w * scale, vp.h * scale);
+  ctx.restore();
 }
 </script>
 

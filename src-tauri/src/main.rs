@@ -16,6 +16,9 @@ use tauri::{WebviewUrl, WebviewWindowBuilder};
 struct Opts {
     vault: PathBuf,
     sessions: Option<PathBuf>,
+    /// Всегда Some: без явного --workspace берём ~/.sint-os/workspace —
+    /// cwd при запуске .exe из «Пуска» случаен, и раньше весь GUI гас
+    /// («нет workspace»: чат/боты/сессии выключены).
     workspace: Option<PathBuf>,
     provider: Option<String>,
     mock: bool,
@@ -25,7 +28,7 @@ struct Opts {
 impl Opts {
     fn from_env() -> Self {
         let mut o = Opts {
-            vault: PathBuf::from("vault"),
+            vault: PathBuf::new(),
             sessions: None,
             workspace: None,
             provider: None,
@@ -49,6 +52,17 @@ impl Opts {
                 _ => eprintln!("неизвестный аргумент: {a} (--help — справка)"),
             }
         }
+        // Дефолт-workspace в домашнем каталоге: создаём каталоги сразу,
+        // чтобы первый запуск был полностью рабочим.
+        let ws = o
+            .workspace
+            .take()
+            .unwrap_or_else(sint_webui::api::default_workspace_dir);
+        let _ = std::fs::create_dir_all(ws.join(".sint").join("sessions"));
+        o.workspace = Some(ws);
+        if o.vault.as_os_str().is_empty() {
+            o.vault = o.workspace.as_ref().unwrap().join("vault");
+        }
         o
     }
 }
@@ -67,14 +81,17 @@ fn build_ctx(o: &Opts) -> ServeCtx {
         vault: o.vault.clone(),
         sessions,
         workspace: o.workspace.clone(),
-        provider_spec: if o.mock {
-            Some("mock://demo".into())
-        } else {
-            o.provider.clone()
-        },
+        provider_spec: provider_for_ctx(o),
         keystore: o.workspace.as_ref().map(|w| w.join(".sint").join("keys.env")),
         keys_file: None,
     }
+}
+
+/// Провайдер первого запуска: без ключей и подключений — детерминированный
+/// mock (рабочий стол живой сразу); реальную модель подключают в GUI.
+fn provider_for_ctx(o: &Opts) -> Option<String> {
+    let ws = o.workspace.as_ref().unwrap();
+    sint_webui::api::first_run_provider(ws, o.provider.clone(), o.mock)
 }
 
 fn main() {
@@ -92,6 +109,14 @@ fn main() {
                     .map_err(|e| format!("url: {e}"))?
             };
             eprintln!("[sint-desktop] сервер: {url}");
+            eprintln!(
+                "[sint-desktop] workspace: {}",
+                opts.workspace.as_ref().map(|w| w.display().to_string()).unwrap_or_default()
+            );
+            eprintln!(
+                "[sint-desktop] провайдер: {} (подключить реальную модель — окно «🔗 Подключения» Alt+L или ⚙ Настройки)",
+                provider_for_ctx(&opts).unwrap_or_else(|| "авто (ключи/подключения найдены)".into())
+            );
             std::thread::spawn(move || {
                 if let Err(e) = sint_webui::serve_on(listener, ctx) {
                     eprintln!("[sint-desktop] сервер остановлен: {e}");
