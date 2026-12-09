@@ -2824,7 +2824,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "sint-agent"
-version = "1.2.0"
+version = "1.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2841,14 +2841,14 @@ dependencies = [
 
 [[package]]
 name = "sint-brev"
-version = "1.2.0"
+version = "1.5.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "sint-contracts"
-version = "1.2.0"
+version = "1.5.0"
 dependencies = [
  "serde",
  "sint-brev",
@@ -2856,7 +2856,7 @@ dependencies = [
 
 [[package]]
 name = "sint-desktop"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "sint-webui",
  "tauri",
@@ -2865,7 +2865,7 @@ dependencies = [
 
 [[package]]
 name = "sint-eml"
-version = "1.2.0"
+version = "1.5.0"
 dependencies = [
  "blake3",
  "serde",
@@ -2874,7 +2874,7 @@ dependencies = [
 
 [[package]]
 name = "sint-homeo"
-version = "1.2.0"
+version = "1.5.0"
 dependencies = [
  "blake3",
  "serde",
@@ -2882,7 +2882,7 @@ dependencies = [
 
 [[package]]
 name = "sint-llm"
-version = "1.2.0"
+version = "1.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2890,7 +2890,7 @@ dependencies = [
 
 [[package]]
 name = "sint-oracles"
-version = "1.2.0"
+version = "1.5.0"
 dependencies = [
  "serde_json",
  "sint-brev",
@@ -2900,14 +2900,14 @@ dependencies = [
 
 [[package]]
 name = "sint-skills"
-version = "1.2.0"
+version = "1.5.0"
 dependencies = [
  "sint-brev",
 ]
 
 [[package]]
 name = "sint-sxp"
-version = "1.2.0"
+version = "1.5.0"
 dependencies = [
  "blake3",
  "serde_json",
@@ -2915,7 +2915,7 @@ dependencies = [
 
 [[package]]
 name = "sint-tools"
-version = "1.2.0"
+version = "1.5.0"
 dependencies = [
  "regex",
  "serde_json",
@@ -2928,8 +2928,9 @@ dependencies = [
 
 [[package]]
 name = "sint-webui"
-version = "1.2.0"
+version = "1.5.0"
 dependencies = [
+ "blake3",
  "serde_json",
  "sint-agent",
  "sint-eml",

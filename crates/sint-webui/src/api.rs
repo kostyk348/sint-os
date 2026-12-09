@@ -185,6 +185,42 @@ impl Ledger {
 
 // ━━━━━━━━━━ фабрика провайдеров ━━━━━━━━━━
 
+/// Каталог по умолчанию для desktop-запуска (.exe из «Пуска»: cwd —
+/// случайный, поэтому дефолт живёт в домашнем каталоге пользователя).
+pub fn default_workspace_dir() -> PathBuf {
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."));
+    home.join(".sint-os").join("workspace")
+}
+
+/// Провайдер первого запуска desktop: явный `--provider`/`--mock` приоритетен;
+/// если ни одного бэкенда нет (ключи/подключения пусты) — детерминированный
+/// mock, чтобы рабочий стол был полезен сразу, а реальную модель подключали
+/// в GUI «Подключения»/«Настройки». Есть хоть один бэкенд — None (авто-выбор).
+pub fn first_run_provider(workspace: &Path, explicit: Option<String>, mock: bool) -> Option<String> {
+    if mock {
+        return Some("mock://demo".into());
+    }
+    if let Some(spec) = explicit {
+        return Some(spec);
+    }
+    let ks = KeyStore { path: Some(workspace.join(".sint").join("keys.env")) };
+    for k in [
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "CLAUDE_OAUTH_TOKEN",
+        "CHATGPT_ACCESS_TOKEN",
+        "GEMINI_API_KEY",
+    ] {
+        if ks.get(k).is_some() {
+            return None;
+        }
+    }
+    Some("mock://demo".into())
+}
+
 pub fn build_factory(ctx: &ServeCtx) -> Result<ProviderFactory, String> {
     build_factory_for(ctx, None)
 }
@@ -879,17 +915,26 @@ fn provider_status(ctx: &ServeCtx) -> Value {
     });
     let openai = has("OPENAI_API_KEY");
     let anthropic = has("ANTHROPIC_API_KEY");
+    let claude = has("CLAUDE_OAUTH_TOKEN");
+    let chatgpt = has("CHATGPT_ACCESS_TOKEN");
+    let gemini = has("GEMINI_API_KEY");
     let auto = if openai {
         "openai://gpt-4o-mini"
     } else if anthropic {
         "anthropic://claude-sonnet-4-5"
+    } else if claude {
+        "claude://claude-sonnet-4-5"
+    } else if chatgpt {
+        "codex://gpt-5-codex"
+    } else if gemini {
+        "gemini://gemini-2.5-pro"
     } else {
         "mock://demo"
     };
     json!({
         "workspace": ctx.workspace.as_ref().map(|w| w.display().to_string()),
         "keystore": keystore.as_ref().map(|p| p.display().to_string()),
-        "keys": {"openai": openai, "anthropic": anthropic},
+        "keys": {"openai": openai, "anthropic": anthropic, "claude": claude, "chatgpt": chatgpt, "gemini": gemini},
         "override": override_spec,
         "server": ctx.provider_spec,
         "effective": override_spec.clone().or_else(|| ctx.provider_spec.clone()).unwrap_or_else(|| auto.to_string()),
@@ -918,6 +963,38 @@ impl ServeCtx {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn first_run_provider_fallbacks() {
+        let dir = std::env::temp_dir().join(format!("first-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".sint")).unwrap();
+        // пусто → mock: первый запуск desktop живой
+        assert_eq!(first_run_provider(&dir, None, false).as_deref(), Some("mock://demo"));
+        // явный --provider приоритетен
+        assert_eq!(
+            first_run_provider(&dir, Some("anthropic://claude-sonnet-4-5".into()), false).as_deref(),
+            Some("anthropic://claude-sonnet-4-5")
+        );
+        // --mock побеждает всё
+        assert_eq!(
+            first_run_provider(&dir, Some("openai://gpt-4o-mini".into()), true).as_deref(),
+            Some("mock://demo")
+        );
+        // есть хоть один бэкенд → None: авто-выбор серверной фабрики
+        let ks = KeyStore { path: Some(dir.join(".sint").join("keys.env")) };
+        ks.set("CLAUDE_OAUTH_TOKEN", "sk-ant-oat01-t").unwrap();
+        assert_eq!(first_run_provider(&dir, None, false), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_workspace_dir_under_home() {
+        let d = default_workspace_dir();
+        assert!(d.ends_with(".sint-os/workspace"), "дефолт в домашнем каталоге: {}", d.display());
+    }
+
     use super::*;
     use serde_json::json;
 
