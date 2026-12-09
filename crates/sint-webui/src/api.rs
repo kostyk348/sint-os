@@ -879,17 +879,26 @@ fn provider_status(ctx: &ServeCtx) -> Value {
     });
     let openai = has("OPENAI_API_KEY");
     let anthropic = has("ANTHROPIC_API_KEY");
+    let claude = has("CLAUDE_OAUTH_TOKEN");
+    let chatgpt = has("CHATGPT_ACCESS_TOKEN");
+    let gemini = has("GEMINI_API_KEY");
     let auto = if openai {
         "openai://gpt-4o-mini"
     } else if anthropic {
         "anthropic://claude-sonnet-4-5"
+    } else if claude {
+        "claude://claude-sonnet-4-5"
+    } else if chatgpt {
+        "codex://gpt-5-codex"
+    } else if gemini {
+        "gemini://gemini-2.5-pro"
     } else {
         "mock://demo"
     };
     json!({
         "workspace": ctx.workspace.as_ref().map(|w| w.display().to_string()),
         "keystore": keystore.as_ref().map(|p| p.display().to_string()),
-        "keys": {"openai": openai, "anthropic": anthropic},
+        "keys": {"openai": openai, "anthropic": anthropic, "claude": claude, "chatgpt": chatgpt, "gemini": gemini},
         "override": override_spec,
         "server": ctx.provider_spec,
         "effective": override_spec.clone().or_else(|| ctx.provider_spec.clone()).unwrap_or_else(|| auto.to_string()),

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SINT-OS · GUI v4.4</title>
+<title>SINT-OS · GUI v4.5</title>
 <style>
 /* ━━━━━━━━━━━ дизайн-система v1.0: токены, тёмная/светлая темы ━━━━━━━━━━━ */
 :root {
@@ -839,6 +839,10 @@ function openChat(opts) {
           <select class="chat-bot" style="background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-size:12px">
             <option value="">— без бота (серверный промпт) —</option>
           </select>
+          <select class="chat-model" title="Модель — переключение на лету (POST /api/v1/provider), применяется ко всем чатам без перезапуска"
+                  style="background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-size:12px;max-width:220px">
+            <option value="">…</option>
+          </select>
           <span class="grow"></span>
           <button class="btn icon" data-act="new-session" title="Сбросить в новую сессию">⟲</button>
         </div>
@@ -873,6 +877,34 @@ function openChat(opts) {
         else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(w); }
       });
       $('[data-act=send]', w.el).addEventListener('click', () => sendChat(w));
+      // быстрый выбор модели: подключения + облачные ключи; смена — POST /api/v1/provider
+      (async () => {
+        const msel = $('.chat-model', w.el);
+        let st = {}, conn = { connections: [] };
+        try { st = await API.get('/api/v1/provider'); } catch {}
+        try { conn = await API.get('/api/v1/connections'); } catch {}
+        const eff = st.effective || 'mock://demo';
+        const k = st.keys || {};
+        const items = [[eff, 'текущая · ' + eff]];
+        (conn.connections || []).forEach(c => {
+          if (c.spec && c.spec !== eff) items.push([c.spec, c.service + ' · ' + c.spec]);
+        });
+        if (k.openai && eff !== 'openai://gpt-4o-mini') items.push(['openai://gpt-4o-mini', 'openai://gpt-4o-mini']);
+        if (k.anthropic && eff !== 'anthropic://claude-sonnet-4-5') items.push(['anthropic://claude-sonnet-4-5', 'anthropic://claude-sonnet-4-5']);
+        if (!items.some(it => it[0] === 'mock://demo')) items.push(['mock://demo', 'mock://demo']);
+        msel.innerHTML = '';
+        items.forEach(([spec, label]) => {
+          const o = el('option', null, label); o.value = spec;
+          if (spec === eff) o.selected = true;
+          msel.appendChild(o);
+        });
+        msel.addEventListener('change', async () => {
+          try {
+            await API.post('/api/v1/provider', { spec: msel.value });
+            toast('Модель переключена: ' + msel.value, 'ok');
+          } catch (e) { toast(e.message, 'err'); }
+        });
+      })();
       $('[data-act=stop]', w.el).addEventListener('click', () => { if (w.ac) w.ac.abort(); });
       w.onClose = () => { if (w.ac) w.ac.abort(); };
       $('[data-act=new-session]', w.el).addEventListener('click', () => {
@@ -1924,7 +1956,7 @@ async function renderUsage(w) {
   } catch (e) { list.innerHTML = ''; list.appendChild(el('div', 'empty', e.message)); }
 }
 
-/* ═══════════════ Горячие клавиши + быстрый переключатель окон (GUI v4.4) ═══════════════
+/* ═══════════════ Горячие клавиши + быстрый переключатель окон (GUI v4.5) ═══════════════
    Alt-комбинации вместо Ctrl: браузер не перехватывает их для страниц
    (Ctrl+T/N/W зарезервированы, Ctrl+1..9 переключают вкладки браузера). */
 const HOTKEYS = [

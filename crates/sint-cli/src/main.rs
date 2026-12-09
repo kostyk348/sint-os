@@ -195,6 +195,19 @@ enum Cmd {
         #[arg(long, default_value = ".")]
         workspace: PathBuf,
     },
+    /// Мастер настройки: импорт учёток подписок (Claude/ChatGPT/OpenCode) и
+    /// выбор модели по умолчанию. `--yes` — подключить всё найденное без вопросов.
+    Setup {
+        /// Подключить всё найденное автоматически и не задавать вопросов.
+        #[arg(long)]
+        yes: bool,
+        /// Спека провайдера по умолчанию (пишется в .sint/provider.txt).
+        #[arg(long)]
+        provider: Option<String>,
+        /// Корень workspace.
+        #[arg(long, default_value = ".")]
+        workspace: PathBuf,
+    },
     /// Состояние провайдеров и ключей.
     Providers {
         #[arg(long, default_value = ".")]
@@ -263,6 +276,7 @@ fn main() {
         Cmd::Skills { op } => cmd_skills(op),
         Cmd::Pkg { op } => cmd_pkg(op),
         Cmd::Login { provider, key, workspace } => cmd_login(&provider, key.as_deref(), &workspace),
+        Cmd::Setup { yes, provider, workspace } => cmd_setup(yes, provider, &workspace),
         Cmd::Providers { workspace } => cmd_providers(&workspace),
         Cmd::Bots { op } => cmd_bots(op),
         Cmd::Brev { op } => cmd_brev(op),
@@ -631,17 +645,31 @@ fn build_factory(
     workspace: &PathBuf,
 ) -> Result<sint_agent::ProviderFactory, String> {
     let ks = sint_llm::KeyStore::new(workspace.join(".sint").join("keys.env"));
+    // Override из GUI/`sint setup` (.sint/provider.txt) — дефолт для всех CLI-команд.
+    let gui_override: Option<String> = std::fs::read_to_string(workspace.join(".sint").join("provider.txt"))
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
     let spec = if mock {
         "mock://demo".to_string()
     } else if let Some(spec) = provider {
         spec.to_string()
+    } else if let Some(spec) = &gui_override {
+        spec.clone()
     } else if ks.get("OPENAI_API_KEY").is_some() {
         "openai://gpt-4o-mini".to_string()
     } else if ks.get("ANTHROPIC_API_KEY").is_some() {
         "anthropic://claude-sonnet-4-5".to_string()
+    } else if ks.get("CLAUDE_OAUTH_TOKEN").is_some() {
+        "claude://claude-sonnet-4-5".to_string()
+    } else if ks.get("CHATGPT_ACCESS_TOKEN").is_some() {
+        "codex://gpt-5-codex".to_string()
+    } else if ks.get("GEMINI_API_KEY").is_some() {
+        "gemini://gemini-2.5-pro".to_string()
     } else {
         return Err(
-            "укажите провайдера: --provider openai://gpt-4o-mini | anthropic://claude-sonnet-4-5 | \
+            "укажите провайдера: подключите подписку (`sint setup` — импорт учёток Claude/ChatGPT) \
+             или --provider openai://gpt-4o-mini | anthropic://claude-sonnet-4-5 | \
              local://qwen@http://127.0.0.1:8080/v1 | --mock (детерминированный, без сети)"
                 .into(),
         );
@@ -741,6 +769,29 @@ fn print_event(e: &sint_agent::AgentEvent) {
     }
 }
 
+/// Доступные спеки провайдеров в этом workspace: облачные ключи + подключённые
+/// подписки. Возвращает (спека, источник) в порядке приоритета авто-выбора.
+fn available_specs(workspace: &PathBuf) -> Vec<(String, String)> {
+    let ks = sint_llm::KeyStore::new(workspace.join(".sint").join("keys.env"));
+    let mut out: Vec<(String, String)> = Vec::new();
+    if ks.get("OPENAI_API_KEY").is_some() {
+        out.push(("openai://gpt-4o-mini".into(), "ключ OPENAI_API_KEY".into()));
+    }
+    if ks.get("ANTHROPIC_API_KEY").is_some() {
+        out.push(("anthropic://claude-sonnet-4-5".into(), "ключ ANTHROPIC_API_KEY".into()));
+    }
+    if ks.get("CLAUDE_OAUTH_TOKEN").is_some() {
+        out.push(("claude://claude-sonnet-4-5".into(), "подписка Claude Pro/Max".into()));
+    }
+    if ks.get("CHATGPT_ACCESS_TOKEN").is_some() {
+        out.push(("codex://gpt-5-codex".into(), "подписка ChatGPT Plus/Pro".into()));
+    }
+    if ks.get("GEMINI_API_KEY").is_some() {
+        out.push(("gemini://gemini-2.5-pro".into(), "ключ Gemini AI Studio".into()));
+    }
+    out
+}
+
 fn cmd_chat(
     provider: Option<String>,
     mock: bool,
@@ -777,9 +828,15 @@ fn cmd_chat(
         agent.session_id(),
         workspace.display()
     );
-    println!("команды: /help /tools /tokens /skills /undo /retry /compress /quit");
+    println!("команды: /help /providers /model /tools /tokens /skills /undo /retry /compress /quit");
     let stdin = std::io::stdin();
     let mut last_task: Option<String> = None;
+    // Текущая спека (после /model — заданная пользователем; до — из сессии).
+    let mut cur_spec: Option<String> = None;
+    let cur_label = |cur: &Option<String>, agent: &sint_agent::Agent| match cur {
+        Some(s) => s.clone(),
+        None => format!("{}:{}", agent.session().provider, agent.session().model),
+    };
     loop {
         use std::io::Write as _;
         print!("\nyou> ");
@@ -792,11 +849,59 @@ fn cmd_chat(
         let line = line.trim();
         match line {
             "" => continue,
+            l if l.starts_with("/model") => {
+                let spec = l["/model".len()..].trim();
+                if spec.is_empty() {
+                    println!("использование: /model <спека> — список: /providers");
+                    continue;
+                }
+                // Валидация до пересборки: недоступная спека не рвёт сессию.
+                let ks = sint_llm::KeyStore::new(workspace.join(".sint").join("keys.env"));
+                if let Err(e) = sint_llm::provider_from_spec_keystore(spec, &ks) {
+                    eprintln!("спека «{spec}» недоступна: {e}");
+                    continue;
+                }
+                let sid = agent.session_id().to_string();
+                match build_agent(
+                    Some(spec),
+                    false,
+                    workspace,
+                    contract.as_ref(),
+                    Some(&sid),
+                    max_turns,
+                    tool_timeout,
+                    approve,
+                ) {
+                    Ok(a) => {
+                        agent = a;
+                        cur_spec = Some(spec.to_string());
+                        println!(
+                            "модель переключена: {spec} — история сессии {} сохранена",
+                            agent.session_id()
+                        );
+                    }
+                    Err(e) => {
+                        eprintln!("переключение не удалось, остаёмся на {}: {e}", cur_label(&cur_spec, &agent))
+                    }
+                }
+                continue;
+            }
             "/quit" | "/exit" => return 0,
             "/help" => {
+                println!("/providers — доступные модели и подписки · /model <спека> — сменить на лету");
                 println!("/tools — инструменты · /tokens — расход · /skills — библиотека навыков");
                 println!("/undo — откат к checkpoint перед последней задачей · /retry — повторить её");
                 println!("/compress — сжать историю · /quit — выход");
+                continue;
+            }
+            "/providers" => {
+                println!("текущая: {} (сессия {})", cur_label(&cur_spec, &agent), agent.session_id());
+                for (spec, src) in available_specs(workspace) {
+                    println!("  {} — {}", spec, src);
+                }
+                println!("  mock://demo — детерминированный, без сети");
+                println!("  local://модель@http://127.0.0.1:8080/v1 — свой сервер");
+                println!("смена: /model <спека> (история сессии сохранится)");
                 continue;
             }
             "/tools" => {
@@ -1312,6 +1417,111 @@ fn cmd_login(provider: &str, key: Option<&str>, workspace: &PathBuf) -> i32 {
     }
 }
 
+fn cmd_setup(yes: bool, provider: Option<String>, workspace: &PathBuf) -> i32 {
+    let sint = workspace.join(".sint");
+    if let Err(e) = std::fs::create_dir_all(&sint) {
+        eprintln!("создание {}: {e}", sint.display());
+        return 2;
+    }
+    let keystore = sint.join("keys.env");
+    let ks = sint_llm::KeyStore::new(&keystore);
+    let ctx = sint_webui::api::ServeCtx {
+        vault: workspace.join("vault"),
+        sessions: sint.join("sessions"),
+        workspace: Some(workspace.clone()),
+        provider_spec: None,
+        keystore: Some(keystore.clone()),
+        keys_file: None,
+    };
+    println!("SINT-OS setup · workspace {}", workspace.display());
+    println!("1) учётки подписок — импорт из CLI-инструментов:");
+    let sources = sint_webui::connections::import_sources(&ctx);
+    let mut connected = 0usize;
+    for s in &sources {
+        if s.service == "gemini" {
+            continue; // ключ Gemini — отдельный шаг ниже
+        }
+        if !s.found {
+            println!("   · {} — не найдено ({})", s.title, s.path);
+            continue;
+        }
+        let answer = if yes {
+            "y".into()
+        } else {
+            ask(&format!("   {} найдено: {} — подключить? [Y/n]", s.title, s.path))
+        };
+        let ok = matches!(answer.trim().to_lowercase().as_str(), "" | "y" | "yes" | "д" | "да");
+        if !ok {
+            println!("     пропущено");
+            continue;
+        }
+        match sint_webui::connections::import_from_cli(&ctx, s.service) {
+            Ok(c) => {
+                println!("     ✓ {} → {} ({})", s.title, c.spec, c.label);
+                connected += 1;
+            }
+            Err(e) => eprintln!("     ✗ {}", e),
+        }
+    }
+    println!("2) ключ Gemini AI Studio (GEMINI_API_KEY):");
+    if yes {
+        println!("   пропуск: вставьте через GUI «Подключения» или POST /api/v1/connections");
+    } else {
+        let t = ask("   вставить ключ (пусто — пропустить):").trim().to_string();
+        if !t.is_empty() {
+            match sint_webui::connections::connect_manual(&ctx, "gemini", &t, "") {
+                Ok(c) => println!("     ✓ Gemini → {}", c.spec),
+                Err(e) => eprintln!("     ✗ {}", e),
+            }
+        }
+    }
+    println!("3) модель по умолчанию:");
+    let specs = available_specs(workspace);
+    if specs.is_empty() {
+        println!("   доступных бэкендов нет — chat потребует --provider или --mock");
+    } else {
+        for (spec, src) in &specs {
+            println!("   {spec} — {src}");
+        }
+    }
+    println!("   без выбора сервер и CLI сами возьмут первый доступный бэкенд");
+    let chosen: Option<String> = match provider {
+        Some(spec) => Some(spec),
+        None if yes => None,
+        None => {
+            let a = ask("   спека по умолчанию (Enter — оставить авто):").trim().to_string();
+            (!a.is_empty()).then_some(a)
+        }
+    };
+    if let Some(spec) = chosen {
+        if let Err(e) = sint_llm::provider_from_spec_keystore(&spec, &ks) {
+            eprintln!("спека «{spec}» недоступна: {e}");
+            return 2;
+        }
+        if let Err(e) = std::fs::write(sint.join("provider.txt"), &spec) {
+            eprintln!("запись provider.txt: {e}");
+            return 2;
+        }
+        println!("   записано: {}", sint.join("provider.txt").display());
+    }
+    println!("готово: подключений {connected}. дальше — sint chat (без --provider),");
+    println!("GUI «🔗 Подключения» (Alt+L) для refresh/отключения, /model — смена на лету.");
+    0
+}
+
+/// Строка-подсказка + чтение ответа.
+fn ask(prompt: &str) -> String {
+    use std::io::Write as _;
+    print!("{prompt} ");
+    let _ = std::io::stdout().flush();
+    let mut l = String::new();
+    if std::io::stdin().read_line(&mut l).unwrap_or(0) == 0 {
+        println!();
+        return "n".into(); // EOF — безопасный отказ
+    }
+    l
+}
+
 fn cmd_providers(workspace: &PathBuf) -> i32 {
     let ks = sint_llm::KeyStore::new(workspace.join(".sint").join("keys.env"));
     for (name, env, spec) in [
@@ -1324,11 +1534,31 @@ fn cmd_providers(workspace: &PathBuf) -> i32 {
         };
         println!("{name:10} {state} {spec}");
     }
+    for (name, env, spec, hint) in [
+        ("Claude", "CLAUDE_OAUTH_TOKEN", "claude://claude-sonnet-4-5", "Pro/Max: импорт из Claude Code"),
+        ("ChatGPT", "CHATGPT_ACCESS_TOKEN", "codex://gpt-5-codex", "Plus/Pro: импорт из Codex CLI"),
+        ("Gemini", "GEMINI_API_KEY", "gemini://gemini-2.5-pro", "AI Studio: ключ/вставка"),
+    ] {
+        let state = match ks.get(env) {
+            Some(_) => "подключено ✓",
+            None => "не подключено —",
+        };
+        println!("{name:10} {state} {spec} ({hint})");
+    }
     println!(
         "{}",
         "Local      —     local://модель@http://127.0.0.1:8080/v1 (ollama/llama.cpp/dso-ai-runtime)"
     );
     println!("Mock       —     mock://demo (детерминированный, для тестов)");
+    let over = std::fs::read_to_string(workspace.join(".sint").join("provider.txt"))
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    if let Some(spec) = over {
+        println!("по умолчанию (provider.txt): {spec}");
+    } else {
+        println!("по умолчанию: авто — первый доступный бэкенд (или `sint setup`)");
+    }
     0
 }
 
@@ -1621,6 +1851,45 @@ fn cmd_bots(op: BotsOp) -> i32 {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod convenience_tests {
+    use super::*;
+
+    #[test]
+    fn available_specs_lists_subscriptions() {
+        let dir = std::env::temp_dir().join(format!("conv-specs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".sint")).unwrap();
+        let ks = sint_llm::KeyStore::new(dir.join(".sint").join("keys.env"));
+        ks.set("CLAUDE_OAUTH_TOKEN", "sk-ant-oat01-t").unwrap();
+        ks.set("GEMINI_API_KEY", "AIza-t").unwrap();
+        let specs = available_specs(&dir);
+        assert!(specs.iter().any(|(s, src)| s == "claude://claude-sonnet-4-5" && src.contains("Claude")));
+        assert!(specs.iter().any(|(s, _)| s == "gemini://gemini-2.5-pro"));
+        assert!(!specs.iter().any(|(s, _)| s.starts_with("openai://")), "ключа OpenAI нет");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_factory_provider_txt_then_connections_fallback() {
+        // 1) provider.txt выигрывает у ключей
+        let dir = std::env::temp_dir().join(format!("conv-factory-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".sint")).unwrap();
+        std::fs::write(dir.join(".sint/provider.txt"), "mock://demo").unwrap();
+        let ks = sint_llm::KeyStore::new(dir.join(".sint").join("keys.env"));
+        ks.set("CLAUDE_OAUTH_TOKEN", "sk-ant-oat01-t").unwrap();
+        let f = build_factory(None, false, &dir).unwrap();
+        assert_eq!(f().name(), "mock", "provider.txt приоритетнее подключений");
+        // 2) без provider.txt — фолбэк на подписку Claude
+        std::fs::remove_file(dir.join(".sint/provider.txt")).unwrap();
+        let f2 = build_factory(None, false, &dir).unwrap();
+        let p = f2();
+        assert_eq!((p.name(), p.model()), ("anthropic", "claude-sonnet-4-5"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

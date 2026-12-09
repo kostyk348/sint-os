@@ -10,7 +10,7 @@
 
 ![CI](https://github.com/kostyk348/sint-os/actions/workflows/ci.yml/badge.svg)
 ![Release](https://img.shields.io/github/v/release/kostyk348/sint-os)
-![Tests](https://img.shields.io/badge/tests-165_passing-3fb950)
+![Tests](https://img.shields.io/badge/tests-167_passing-3fb950)
 ![Rust](https://img.shields.io/badge/Rust-stable-orange)
 ![License](https://img.shields.io/github/license/kostyk348/sint-os)
 
@@ -50,7 +50,7 @@ SINT-OS — агентский харнесс уровня Pi/Hermes **с пол
 - [Документация](#-документация)
 - [Лицензия](#-лицензия)
 
-## 🖼 Скриншоты — GUI v4.4
+## 🖼 Скриншоты — GUI v4.5
 
 <table>
 <tr>
@@ -141,17 +141,22 @@ SINT-OS — агентский харнесс уровня Pi/Hermes **с пол
 
 ```bash
 cargo build --release -p sint-cli -p sint-sxp
-cargo test --workspace          # 165 тестов: E2E бинарником, API, BREV-программы, GUI-сервер
+cargo test --workspace          # 167 тестов: E2E бинарником, API, BREV-программы, GUI-сервер
 
 # Логин и статус провайдеров (ключи в .sint/keys.env, права 600)
 sint login --provider openai --key sk-...
 sint providers
 
+# Мастер настройки: импорт учёток подписок (Claude/ChatGPT/OpenCode) +
+# модель по умолчанию (.sint/provider.txt); --yes — подключить всё найденное
+sint setup
+
 # Агент: mock — детерминированный E2E без сети; реальная модель — замените спеку
 sint exec --mock --workspace ws "создай и исполни hello.py"
 sint exec --provider openai://gpt-4o-mini "напиши pytest-тесты для solve.py и прогони"
 sint chat --provider local://qwen@http://127.0.0.1:8080/v1 --approve
-# REPL: /help /tools /tokens /skills /undo /retry /compress /quit
+# REPL: /providers — доступные модели и подписки · /model <спека> — смена
+#       на лету (история сессии сохраняется) · /help /tools /undo /retry /compress /quit
 
 # Сервер: инспектор + GUI-чат + API v1 + подписки
 sint serve --vault demo-vault --workspace ws \
@@ -178,7 +183,7 @@ sint skills list|enable|disable|doctor|prune
 # Пакеты экосистемы (навыки + контракты + SXP-серверы)
 sint pkg add ./my-pack          # или git-URL
 
-# GUI v4.4: бесконечный холст — окна/сессии/боты (панорама фоном,
+# GUI v4.5: бесконечный холст — окна/сессии/боты (панорама фоном,
 # Ctrl+колесо — зум к курсору 0.15–4x, мини-карта, ⤢ показать всё)
 # Ctrl+K — переключатель окон, F1 — справка по хоткеям, Enter — отправка,
 # ■ — прервать стриминг, ⧉ — скопировать ответ
@@ -195,7 +200,7 @@ sint brev run examples/pipeline.brev --fuel 100000
 sint demo --vault demo-vault
 ```
 
-## ⬇ Скачать v1.4.0
+## ⬇ Скачать v1.5.0
 
 Готовые бинарники — в [**Releases**](https://github.com/kostyk348/sint-os/releases/latest):
 каждый тег `v*` собирается GitHub Actions (release-профиль, LTO thin) на четырёх раннерах.
@@ -291,7 +296,7 @@ idle) — on top of an immutable `.eml` store (mime-os).
 - [Docs](#-docs)
 - [License](#-license)
 
-## 🖼 Screenshots — GUI v4.4
+## 🖼 Screenshots — GUI v4.5
 
 <table>
 <tr>
@@ -382,17 +387,21 @@ account from a CLI tool you already use, or accepts a pasted token. Window
 
 ```bash
 cargo build --release -p sint-cli -p sint-sxp
-cargo test --workspace          # 165 tests: binary E2E, API, BREV programs, GUI server
+cargo test --workspace          # 167 tests: binary E2E, API, BREV programs, GUI server
 
-# Login and provider status (keys in .sint/keys.env, mode 600)
 sint login --provider openai --key sk-...
 sint providers
+
+# Setup wizard: import subscription accounts (Claude/ChatGPT/OpenCode) +
+# default model (.sint/provider.txt); --yes connects everything found
+sint setup
 
 # Agent: mock is a deterministic E2E with no network; real model — change the spec
 sint exec --mock --workspace ws "create and run hello.py"
 sint exec --provider openai://gpt-4o-mini "write pytest tests for solve.py and run them"
 sint chat --provider local://qwen@http://127.0.0.1:8080/v1 --approve
-# REPL: /help /tools /tokens /skills /undo /retry /compress /quit
+# REPL: /providers — available models and subscriptions · /model <spec> — hot
+#       switch (session history preserved) · /help /tools /undo /retry /compress /quit
 
 # Server: inspector + GUI chat + API v1 + subscriptions
 sint serve --vault demo-vault --workspace ws \
@@ -419,7 +428,7 @@ sint skills list|enable|disable|doctor|prune
 # Ecosystem packages (skills + contracts + SXP servers)
 sint pkg add ./my-pack          # or a git URL
 
-# GUI v4.4: infinite canvas — windows/sessions/bots (panorama behind,
+# GUI v4.5: infinite canvas — windows/sessions/bots (panorama behind,
 # Ctrl+wheel — zoom to cursor 0.15–4x, mini-map, ⤢ fit all)
 # Ctrl+K — window switcher, F1 — hotkey help, Enter — send,
 # ■ — stop streaming, ⧉ — copy reply
@@ -436,7 +445,7 @@ sint brev run examples/pipeline.brev --fuel 100000
 sint demo --vault demo-vault
 ```
 
-## ⬇ Download v1.4.0
+## ⬇ Download v1.5.0
 
 Ready-made binaries are in [**Releases**](https://github.com/kostyk348/sint-os/releases/latest):
 every `v*` tag is built by GitHub Actions (release profile, thin LTO) on four runners.
