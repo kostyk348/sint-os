@@ -115,7 +115,11 @@ pub fn build_slice(
         s.push(format!("ВХОД: {name}"), 3, content.clone());
     }
     if !tabu.hints.is_empty() {
-        s.push("TABU-ПОДСКАЗКИ (запрещённые повторы)", 4, tabu.hints.join("\n"));
+        s.push(
+            "TABU-ПОДСКАЗКИ (запрещённые повторы)",
+            4,
+            tabu.hints.join("\n"),
+        );
     }
     s.total_bytes = s.render().len();
     s
@@ -139,7 +143,13 @@ mod tests {
         let c = parse(DEMO).unwrap();
         let mut tabu = Tabu::new();
         tabu.hint("патч v1 повторять нельзя");
-        let slice = build_slice(&c, Some("def solve(n):\n    pass"), Some("pytest: 1 failed"), &tabu, 4000);
+        let slice = build_slice(
+            &c,
+            Some("def solve(n):\n    pass"),
+            Some("pytest: 1 failed"),
+            &tabu,
+            4000,
+        );
         let text = slice.render();
         assert!(text.contains("ЦЕЛЬ"));
         assert!(text.contains("def solve(n):"));

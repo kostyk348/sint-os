@@ -165,8 +165,7 @@ impl RegulatorState {
             self.drift *= 0.5; // сброс снимает часть накопленного дрифта
             self.temperature = (self.temperature + 0.15).min(1.0);
             return Directive::ResetContext {
-                hint: "дрифт: выход за границы контракта; вернуться в разрешённый срез"
-                    .into(),
+                hint: "дрифт: выход за границы контракта; вернуться в разрешённый срез".into(),
             };
         }
 
@@ -271,13 +270,22 @@ mod tests {
             st.on_step(&c, 1.0, 0.0),
             Directive::ResetContext { .. }
         ));
-        assert!(matches!(st.on_step(&c, 1.0, 0.0), Directive::Branch { width: 2 }));
-        assert!(matches!(st.on_step(&c, 1.0, 0.0), Directive::Escalate { tier: 1 }));
+        assert!(matches!(
+            st.on_step(&c, 1.0, 0.0),
+            Directive::Branch { width: 2 }
+        ));
+        assert!(matches!(
+            st.on_step(&c, 1.0, 0.0),
+            Directive::Escalate { tier: 1 }
+        ));
         assert!(matches!(
             st.on_step(&c, 1.0, 0.0),
             Directive::ResetContext { .. }
         ));
-        assert!(matches!(st.on_step(&c, 1.0, 0.0), Directive::Escalate { tier: 2 }));
+        assert!(matches!(
+            st.on_step(&c, 1.0, 0.0),
+            Directive::Escalate { tier: 2 }
+        ));
         assert!(matches!(st.on_step(&c, 1.0, 0.0), Directive::Abort { .. }));
     }
 

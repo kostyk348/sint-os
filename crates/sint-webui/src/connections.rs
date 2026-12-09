@@ -61,7 +61,11 @@ impl Connection {
             expires_at: v["expires_at"].as_u64(),
             keys_written: v["keys_written"]
                 .as_array()
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
                 .unwrap_or_default(),
             created: v["created"].as_u64().unwrap_or(0),
         })
@@ -95,8 +99,11 @@ impl Connections {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         let v = json!({"connections": self.connections.iter().map(Connection::to_json).collect::<Vec<_>>()});
-        std::fs::write(path, serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())
+        std::fs::write(
+            path,
+            serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())
     }
 }
 
@@ -121,31 +128,52 @@ pub struct ImportSource {
 pub fn import_sources(ctx: &ServeCtx) -> Vec<ImportSource> {
     let home = home_dir();
     let check = |p: &Path| p.exists();
-    let claude_path = home.clone().map(|h| h.join(".claude").join(".credentials.json"));
+    let claude_path = home
+        .clone()
+        .map(|h| h.join(".claude").join(".credentials.json"));
     let codex_path = home.clone().map(|h| h.join(".codex").join("auth.json"));
-    let opencode_path = home.clone().map(|h| h.join(".local/share/opencode").join("auth.json"));
-    let google_path = home.clone().map(|h| h.join(".gemini").join("oauth_creds.json"));
-    let ks = KeyStore { path: ctx.keystore.clone() };
-    let gemini_set = ks.get("GEMINI_API_KEY").is_some() || std::env::var("GEMINI_API_KEY").ok().filter(|k| !k.is_empty()).is_some();
+    let opencode_path = home
+        .clone()
+        .map(|h| h.join(".local/share/opencode").join("auth.json"));
+    let google_path = home
+        .clone()
+        .map(|h| h.join(".gemini").join("oauth_creds.json"));
+    let ks = KeyStore {
+        path: ctx.keystore.clone(),
+    };
+    let gemini_set = ks.get("GEMINI_API_KEY").is_some()
+        || std::env::var("GEMINI_API_KEY")
+            .ok()
+            .filter(|k| !k.is_empty())
+            .is_some();
     vec![
         ImportSource {
             service: "claude",
             title: "Claude Code (Pro/Max)",
-            path: claude_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+            path: claude_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
             found: claude_path.as_ref().map(|p| check(p)).unwrap_or(false),
             note: "macOS: токен в Keychain, файл не остаётся — вставьте токен вручную",
         },
         ImportSource {
             service: "chatgpt",
             title: "Codex CLI (ChatGPT Plus/Pro)",
-            path: codex_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+            path: codex_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
             found: codex_path.as_ref().map(|p| check(p)).unwrap_or(false),
             note: "access-токен + авто-refresh по refresh_token",
         },
         ImportSource {
             service: "opencode",
             title: "OpenCode (ключи провайдеров)",
-            path: opencode_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+            path: opencode_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
             found: opencode_path.as_ref().map(|p| check(p)).unwrap_or(false),
             note: "переносим ключи anthropic/openai/google из auth.json",
         },
@@ -159,7 +187,10 @@ pub fn import_sources(ctx: &ServeCtx) -> Vec<ImportSource> {
         ImportSource {
             service: "google",
             title: "Google (gemini-cli OAuth — подписка)",
-            path: google_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+            path: google_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
             found: google_path.as_ref().map(|p| check(p)).unwrap_or(false),
             note: "учётка Google из gemini-cli → Code Assist API; авто-refresh по refresh_token",
         },
@@ -184,19 +215,47 @@ fn new_conn_id(service: &str) -> String {
             .as_nanos(),
         std::process::id()
     );
-    format!("{service}-{}", &blake3::hash(raw.as_bytes()).to_hex().to_string()[..6])
+    format!(
+        "{service}-{}",
+        &blake3::hash(raw.as_bytes()).to_hex().to_string()[..6]
+    )
 }
 
 /// OpenAI-совместимые провайдеры, чьи ключи переносим (OpenCode и др.):
 /// (id каталога, env-имя ключа, базовый URL, модель по умолчанию).
 /// Спека такого подключения — openai://модель@base?env=ИМЯ_ПЕРЕМЕННОЙ.
 const OAI_COMPAT: &[(&str, &str, &str, &str)] = &[
-    ("openrouter", "OPENROUTER_API_KEY", "https://openrouter.ai/api/v1", "openrouter/auto"),
-    ("groq", "GROQ_API_KEY", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
-    ("mistral", "MISTRAL_API_KEY", "https://api.mistral.ai/v1", "mistral-large-latest"),
-    ("deepseek", "DEEPSEEK_API_KEY", "https://api.deepseek.com/v1", "deepseek-chat"),
+    (
+        "openrouter",
+        "OPENROUTER_API_KEY",
+        "https://openrouter.ai/api/v1",
+        "openrouter/auto",
+    ),
+    (
+        "groq",
+        "GROQ_API_KEY",
+        "https://api.groq.com/openai/v1",
+        "llama-3.3-70b-versatile",
+    ),
+    (
+        "mistral",
+        "MISTRAL_API_KEY",
+        "https://api.mistral.ai/v1",
+        "mistral-large-latest",
+    ),
+    (
+        "deepseek",
+        "DEEPSEEK_API_KEY",
+        "https://api.deepseek.com/v1",
+        "deepseek-chat",
+    ),
     ("xai", "XAI_API_KEY", "https://api.x.ai/v1", "grok-3"),
-    ("together", "TOGETHER_API_KEY", "https://api.together.xyz/v1", "meta-llama/Llama-3.3-70B-Instruct-Turbo"),
+    (
+        "together",
+        "TOGETHER_API_KEY",
+        "https://api.together.xyz/v1",
+        "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+    ),
 ];
 
 /// Импорт учётки из файла CLI-инструмента. Возвращает готовую запись.
@@ -204,25 +263,34 @@ pub fn import_from_cli(ctx: &ServeCtx, service: &str) -> Result<Connection, Stri
     let Some(keystore) = ctx.keystore.clone() else {
         return Err("нужен workspace: ключи пишутся в <workspace>/.sint/keys.env".into());
     };
-    let ks = KeyStore { path: Some(keystore.clone()) };
+    let ks = KeyStore {
+        path: Some(keystore.clone()),
+    };
     let home = home_dir().ok_or("не найден домашний каталог (HOME)")?;
     let store_path = connection_store_path(ctx);
 
     let conns: Vec<Connection> = match service {
         "claude" => {
             let path = home.join(".claude").join(".credentials.json");
-            let text = std::fs::read_to_string(&path)
-                .map_err(|_| format!("нет файла {}: подключите Claude Code или вставьте токен вручную", path.display()))?;
-            let v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            let text = std::fs::read_to_string(&path).map_err(|_| {
+                format!(
+                    "нет файла {}: подключите Claude Code или вставьте токен вручную",
+                    path.display()
+                )
+            })?;
+            let v: Value =
+                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
             let oauth = &v["claudeAiOauth"];
             let access = oauth["accessToken"]
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| format!("в {} нет claudeAiOauth.accessToken", path.display()))?;
-            ks.set("CLAUDE_OAUTH_TOKEN", access).map_err(|e| e.to_string())?;
+            ks.set("CLAUDE_OAUTH_TOKEN", access)
+                .map_err(|e| e.to_string())?;
             let mut keys = vec!["CLAUDE_OAUTH_TOKEN".to_string()];
             if let Some(rt) = oauth["refreshToken"].as_str().filter(|s| !s.is_empty()) {
-                ks.set("CLAUDE_REFRESH_TOKEN", rt).map_err(|e| e.to_string())?;
+                ks.set("CLAUDE_REFRESH_TOKEN", rt)
+                    .map_err(|e| e.to_string())?;
                 keys.push("CLAUDE_REFRESH_TOKEN".to_string());
             }
             let sub = oauth["subscriptionType"]
@@ -244,9 +312,14 @@ pub fn import_from_cli(ctx: &ServeCtx, service: &str) -> Result<Connection, Stri
         }
         "chatgpt" => {
             let path = home.join(".codex").join("auth.json");
-            let text = std::fs::read_to_string(&path)
-                .map_err(|_| format!("нет файла {}: выполните codex login или вставьте токен вручную", path.display()))?;
-            let v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            let text = std::fs::read_to_string(&path).map_err(|_| {
+                format!(
+                    "нет файла {}: выполните codex login или вставьте токен вручную",
+                    path.display()
+                )
+            })?;
+            let v: Value =
+                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
             let tokens = &v["tokens"];
             let access = tokens["access_token"].as_str().filter(|s| !s.is_empty());
             let conn = if access.is_none() {
@@ -259,7 +332,8 @@ pub fn import_from_cli(ctx: &ServeCtx, service: &str) -> Result<Connection, Stri
                         "в {} нет ни tokens.access_token (вход по подписке), ни OPENAI_API_KEY (вход по API-ключу)",
                         path.display()
                     ))?;
-                ks.set("OPENAI_API_KEY", api_key).map_err(|e| e.to_string())?;
+                ks.set("OPENAI_API_KEY", api_key)
+                    .map_err(|e| e.to_string())?;
                 Connection {
                     id: new_conn_id("chatgpt"),
                     service: "chatgpt".into(),
@@ -273,15 +347,18 @@ pub fn import_from_cli(ctx: &ServeCtx, service: &str) -> Result<Connection, Stri
                 }
             } else {
                 let access = access.unwrap();
-                ks.set("CHATGPT_ACCESS_TOKEN", access).map_err(|e| e.to_string())?;
+                ks.set("CHATGPT_ACCESS_TOKEN", access)
+                    .map_err(|e| e.to_string())?;
                 let mut keys = vec!["CHATGPT_ACCESS_TOKEN".to_string()];
                 if let Some(acc) = tokens["account_id"].as_str().filter(|s| !s.is_empty()) {
-                    ks.set("CHATGPT_ACCOUNT_ID", acc).map_err(|e| e.to_string())?;
+                    ks.set("CHATGPT_ACCOUNT_ID", acc)
+                        .map_err(|e| e.to_string())?;
                     keys.push("CHATGPT_ACCOUNT_ID".to_string());
                 }
                 let mut refreshable = false;
                 if let Some(rt) = tokens["refresh_token"].as_str().filter(|s| !s.is_empty()) {
-                    ks.set("CHATGPT_REFRESH_TOKEN", rt).map_err(|e| e.to_string())?;
+                    ks.set("CHATGPT_REFRESH_TOKEN", rt)
+                        .map_err(|e| e.to_string())?;
                     keys.push("CHATGPT_REFRESH_TOKEN".to_string());
                     refreshable = true;
                 }
@@ -301,9 +378,14 @@ pub fn import_from_cli(ctx: &ServeCtx, service: &str) -> Result<Connection, Stri
         }
         "opencode" => {
             let path = home.join(".local/share/opencode").join("auth.json");
-            let text = std::fs::read_to_string(&path)
-                .map_err(|_| format!("нет файла {}: настройте провайдеров в opencode (opencode auth login)", path.display()))?;
-            let v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            let text = std::fs::read_to_string(&path).map_err(|_| {
+                format!(
+                    "нет файла {}: настройте провайдеров в opencode (opencode auth login)",
+                    path.display()
+                )
+            })?;
+            let v: Value =
+                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
             // {providerId: {type: "api", key: "…"}} — нативные провайдеры
             // (anthropic/openai/google) + openai-совместимые агрегаторы;
             // oauth-записи без переносимого ключа — пропускаем честно.
@@ -311,14 +393,20 @@ pub fn import_from_cli(ctx: &ServeCtx, service: &str) -> Result<Connection, Stri
             let mut skipped: Vec<String> = Vec::new();
             if let Some(obj) = v.as_object() {
                 for (provider, rec) in obj {
-                    let key = rec["key"].as_str().or(rec["access"].as_str()).unwrap_or_default();
+                    let key = rec["key"]
+                        .as_str()
+                        .or(rec["access"].as_str())
+                        .unwrap_or_default();
                     if key.is_empty() {
                         continue;
                     }
                     // Go/Zen: провайдер "opencode" — api-ключ или oauth access,
                     // оба работают как Bearer на inference/go (если 401 —
                     // создайте ключ в Console: opencode.ai/console).
-                    if matches!(provider.as_str(), "opencode" | "opencode-go" | "opencode-zen") {
+                    if matches!(
+                        provider.as_str(),
+                        "opencode" | "opencode-go" | "opencode-zen"
+                    ) {
                         ks.set("OPENCODE_API_KEY", key).map_err(|e| e.to_string())?;
                         records.push(Connection {
                             id: new_conn_id("opencode"),
@@ -371,7 +459,10 @@ pub fn import_from_cli(ctx: &ServeCtx, service: &str) -> Result<Connection, Stri
                 let note = if skipped.is_empty() {
                     String::new()
                 } else {
-                    format!(" (пропущены без переносимого ключа: {})", skipped.join(", "))
+                    format!(
+                        " (пропущены без переносимого ключа: {})",
+                        skipped.join(", ")
+                    )
                 };
                 return Err(format!(
                     "в {} нет переносимых ключей{}; поддержаны: anthropic, openai, google, openai-совместимые ({})",
@@ -384,18 +475,25 @@ pub fn import_from_cli(ctx: &ServeCtx, service: &str) -> Result<Connection, Stri
         }
         "google" => {
             let path = home.join(".gemini").join("oauth_creds.json");
-            let text = std::fs::read_to_string(&path)
-                .map_err(|_| format!("нет файла {}: выполните вход в gemini-cli (Google) или вставьте токен вручную", path.display()))?;
-            let v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            let text = std::fs::read_to_string(&path).map_err(|_| {
+                format!(
+                    "нет файла {}: выполните вход в gemini-cli (Google) или вставьте токен вручную",
+                    path.display()
+                )
+            })?;
+            let v: Value =
+                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
             let access = v["access_token"]
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| format!("в {} нет access_token", path.display()))?;
-            ks.set("GOOGLE_OAUTH_ACCESS_TOKEN", access).map_err(|e| e.to_string())?;
+            ks.set("GOOGLE_OAUTH_ACCESS_TOKEN", access)
+                .map_err(|e| e.to_string())?;
             let mut keys = vec!["GOOGLE_OAUTH_ACCESS_TOKEN".to_string()];
             let mut refreshable = false;
             if let Some(rt) = v["refresh_token"].as_str().filter(|s| !s.is_empty()) {
-                ks.set("GOOGLE_OAUTH_REFRESH_TOKEN", rt).map_err(|e| e.to_string())?;
+                ks.set("GOOGLE_OAUTH_REFRESH_TOKEN", rt)
+                    .map_err(|e| e.to_string())?;
                 keys.push("GOOGLE_OAUTH_REFRESH_TOKEN".to_string());
                 refreshable = true;
             }
@@ -411,7 +509,11 @@ pub fn import_from_cli(ctx: &ServeCtx, service: &str) -> Result<Connection, Stri
                 created: now_ms(),
             }]
         }
-        other => return Err(format!("неизвестный сервис импорта: {other} (claude|chatgpt|opencode|google)")),
+        other => {
+            return Err(format!(
+                "неизвестный сервис импорта: {other} (claude|chatgpt|opencode|google)"
+            ))
+        }
     };
     // Не плодим дубликаты: прежние записи этого сервиса (для opencode — все
     // его провайдеры) отключаются — их ключи вычищаются из keys.env.
@@ -432,18 +534,30 @@ pub fn import_from_cli(ctx: &ServeCtx, service: &str) -> Result<Connection, Stri
 }
 
 /// Ручное подключение: вставленный токен / API-ключ.
-pub fn connect_manual(ctx: &ServeCtx, service: &str, token: &str, account_id: &str) -> Result<Connection, String> {
+pub fn connect_manual(
+    ctx: &ServeCtx,
+    service: &str,
+    token: &str,
+    account_id: &str,
+) -> Result<Connection, String> {
     let Some(keystore) = ctx.keystore.clone() else {
         return Err("нужен workspace: ключи пишутся в <workspace>/.sint/keys.env".into());
     };
-    let ks = KeyStore { path: Some(keystore) };
+    let ks = KeyStore {
+        path: Some(keystore),
+    };
     let store_path = connection_store_path(ctx);
     let token = token.trim();
     if token.is_empty() {
         return Err("токен пуст".into());
     }
     let mut store = Connections::load(&store_path);
-    if let Some(old) = store.connections.iter().find(|c| c.service == service).cloned() {
+    if let Some(old) = store
+        .connections
+        .iter()
+        .find(|c| c.service == service)
+        .cloned()
+    {
         disconnect(ctx, &old.id)?;
     }
     let conn = match service {
@@ -451,7 +565,8 @@ pub fn connect_manual(ctx: &ServeCtx, service: &str, token: &str, account_id: &s
             if !token.starts_with("sk-ant-oat01-") {
                 return Err("OAuth-токен Claude начинается с sk-ant-oat01- (claude setup-token или экспорт из Claude Code)".into());
             }
-            ks.set("CLAUDE_OAUTH_TOKEN", token).map_err(|e| e.to_string())?;
+            ks.set("CLAUDE_OAUTH_TOKEN", token)
+                .map_err(|e| e.to_string())?;
             Connection {
                 id: new_conn_id("claude"),
                 service: "claude".into(),
@@ -473,16 +588,19 @@ pub fn connect_manual(ctx: &ServeCtx, service: &str, token: &str, account_id: &s
                 }
                 None => (token.to_string(), None),
             };
-            ks.set("CHATGPT_ACCESS_TOKEN", &access).map_err(|e| e.to_string())?;
+            ks.set("CHATGPT_ACCESS_TOKEN", &access)
+                .map_err(|e| e.to_string())?;
             let mut keys = vec!["CHATGPT_ACCESS_TOKEN".to_string()];
             let mut refreshable = false;
             if let Some(rt) = refresh {
-                ks.set("CHATGPT_REFRESH_TOKEN", &rt).map_err(|e| e.to_string())?;
+                ks.set("CHATGPT_REFRESH_TOKEN", &rt)
+                    .map_err(|e| e.to_string())?;
                 keys.push("CHATGPT_REFRESH_TOKEN".to_string());
                 refreshable = true;
             }
             if !account_id.trim().is_empty() {
-                ks.set("CHATGPT_ACCOUNT_ID", account_id.trim()).map_err(|e| e.to_string())?;
+                ks.set("CHATGPT_ACCOUNT_ID", account_id.trim())
+                    .map_err(|e| e.to_string())?;
                 keys.push("CHATGPT_ACCOUNT_ID".to_string());
             }
             Connection {
@@ -514,7 +632,8 @@ pub fn connect_manual(ctx: &ServeCtx, service: &str, token: &str, account_id: &s
         "opencode" => {
             // Ключ Go/Zen (personal API key из Console или oauth access):
             // спека задаётся ЯВНО, чтобы effective не зависел от auto-chain.
-            ks.set("OPENCODE_API_KEY", token).map_err(|e| e.to_string())?;
+            ks.set("OPENCODE_API_KEY", token)
+                .map_err(|e| e.to_string())?;
             Connection {
                 id: new_conn_id("opencode"),
                 service: "opencode".into(),
@@ -537,11 +656,13 @@ pub fn connect_manual(ctx: &ServeCtx, service: &str, token: &str, account_id: &s
                 }
                 None => (token.to_string(), None),
             };
-            ks.set("GOOGLE_OAUTH_ACCESS_TOKEN", &access).map_err(|e| e.to_string())?;
+            ks.set("GOOGLE_OAUTH_ACCESS_TOKEN", &access)
+                .map_err(|e| e.to_string())?;
             let mut keys = vec!["GOOGLE_OAUTH_ACCESS_TOKEN".to_string()];
             let mut refreshable = false;
             if let Some(rt) = refresh.filter(|t| !t.is_empty()) {
-                ks.set("GOOGLE_OAUTH_REFRESH_TOKEN", &rt).map_err(|e| e.to_string())?;
+                ks.set("GOOGLE_OAUTH_REFRESH_TOKEN", &rt)
+                    .map_err(|e| e.to_string())?;
                 keys.push("GOOGLE_OAUTH_REFRESH_TOKEN".to_string());
                 refreshable = true;
             }
@@ -557,7 +678,11 @@ pub fn connect_manual(ctx: &ServeCtx, service: &str, token: &str, account_id: &s
                 created: now_ms(),
             }
         }
-        other => return Err(format!("неизвестный сервис: {other} (claude|chatgpt|gemini|opencode|google)")),
+        other => {
+            return Err(format!(
+                "неизвестный сервис: {other} (claude|chatgpt|gemini|opencode|google)"
+            ))
+        }
     };
     store.connections.retain(|c| c.service != service);
     store.connections.push(conn.clone());
@@ -591,22 +716,29 @@ pub fn refresh(ctx: &ServeCtx, id: &str) -> Result<Connection, String> {
     }
     match conn.service.as_str() {
         "google" => {
-            let ks = KeyStore { path: ctx.keystore.clone() };
+            let ks = KeyStore {
+                path: ctx.keystore.clone(),
+            };
             let rt = ks
                 .get("GOOGLE_OAUTH_REFRESH_TOKEN")
                 .filter(|t| !t.is_empty())
                 .ok_or("нет GOOGLE_OAUTH_REFRESH_TOKEN в keys.env")?;
             let (access, new_rt) = sint_llm::gemini::refresh_google(&rt)
                 .map_err(|e| format!("запрос обновления токена: {e}"))?;
-            let ksw = KeyStore { path: ctx.keystore.clone() };
-            ksw.set("GOOGLE_OAUTH_ACCESS_TOKEN", &access).map_err(|e| e.to_string())?;
+            let ksw = KeyStore {
+                path: ctx.keystore.clone(),
+            };
+            ksw.set("GOOGLE_OAUTH_ACCESS_TOKEN", &access)
+                .map_err(|e| e.to_string())?;
             if let Some(nr) = new_rt {
                 let _ = ksw.set("GOOGLE_OAUTH_REFRESH_TOKEN", &nr);
             }
             Ok(conn)
         }
         "chatgpt" => {
-            let ks = KeyStore { path: ctx.keystore.clone() };
+            let ks = KeyStore {
+                path: ctx.keystore.clone(),
+            };
             let rt = ks
                 .get("CHATGPT_REFRESH_TOKEN")
                 .filter(|t| !t.is_empty())
@@ -625,12 +757,16 @@ pub fn refresh(ctx: &ServeCtx, id: &str) -> Result<Connection, String> {
                     None,
                 )
                 .map_err(|e| format!("запрос обновления токена: {e}"))?;
-            let v: Value = serde_json::from_str(raw.trim()).map_err(|e| format!("ответ токена: {e}"))?;
-            let access = v["access_token"]
-                .as_str()
-                .ok_or_else(|| format!("нет access_token в ответе: {}", &raw[..raw.len().min(160)]))?;
-            let ksw = KeyStore { path: ctx.keystore.clone() };
-            ksw.set("CHATGPT_ACCESS_TOKEN", access).map_err(|e| e.to_string())?;
+            let v: Value =
+                serde_json::from_str(raw.trim()).map_err(|e| format!("ответ токена: {e}"))?;
+            let access = v["access_token"].as_str().ok_or_else(|| {
+                format!("нет access_token в ответе: {}", &raw[..raw.len().min(160)])
+            })?;
+            let ksw = KeyStore {
+                path: ctx.keystore.clone(),
+            };
+            ksw.set("CHATGPT_ACCESS_TOKEN", access)
+                .map_err(|e| e.to_string())?;
             if let Some(nt) = v["refresh_token"].as_str() {
                 let _ = ksw.set("CHATGPT_REFRESH_TOKEN", nt);
             }
@@ -648,7 +784,9 @@ pub fn disconnect(ctx: &ServeCtx, id: &str) -> Result<(), String> {
         return Err("подключение не найдено".into());
     };
     if let Some(ks_path) = &ctx.keystore {
-        let ks = KeyStore { path: Some(ks_path.clone()) };
+        let ks = KeyStore {
+            path: Some(ks_path.clone()),
+        };
         for k in &conn.keys_written {
             let _ = ks.remove(k);
         }
@@ -663,7 +801,9 @@ pub fn connection_store_path(ctx: &ServeCtx) -> PathBuf {
         (Some(ws), _) => ws.join(".sint").join("connections.json"),
         (None, Some(ks)) => {
             // рядом с keys.env — чтобы «отключить» работало и без workspace
-            ks.parent().map(|p| p.join("connections.json")).unwrap_or_else(|| PathBuf::from("connections.json"))
+            ks.parent()
+                .map(|p| p.join("connections.json"))
+                .unwrap_or_else(|| PathBuf::from("connections.json"))
         }
         _ => PathBuf::from(".sint/connections.json"),
     }
@@ -689,7 +829,9 @@ pub fn expiry_note(expires_at: Option<u64>) -> &'static str {
 /// Все доступные спеки провайдеров workspace: облачные ключи, подписки
 /// и openai-совместимые ключи (OpenCode и др.) — для GUI и API-клиентов.
 pub fn available_specs(ctx: &ServeCtx) -> Vec<Value> {
-    let ks = KeyStore { path: ctx.keystore.clone() };
+    let ks = KeyStore {
+        path: ctx.keystore.clone(),
+    };
     let has = |n: &str| ks.get(n).is_some();
     let mut out: Vec<Value> = Vec::new();
     if has("OPENAI_API_KEY") {
@@ -699,7 +841,9 @@ pub fn available_specs(ctx: &ServeCtx) -> Vec<Value> {
         out.push(json!({"spec": "anthropic://claude-sonnet-4-5", "source": "ключ Anthropic"}));
     }
     if has("CLAUDE_OAUTH_TOKEN") {
-        out.push(json!({"spec": "claude://claude-sonnet-4-5", "source": "подписка Claude Pro/Max"}));
+        out.push(
+            json!({"spec": "claude://claude-sonnet-4-5", "source": "подписка Claude Pro/Max"}),
+        );
     }
     if has("CHATGPT_ACCESS_TOKEN") {
         out.push(json!({"spec": "codex://gpt-5-codex", "source": "подписка ChatGPT Plus/Pro"}));
@@ -711,7 +855,9 @@ pub fn available_specs(ctx: &ServeCtx) -> Vec<Value> {
         out.push(json!({"spec": "zen://gpt-5.3-codex", "source": "подписка OpenCode Go/Zen"}));
     }
     if has("GOOGLE_OAUTH_ACCESS_TOKEN") {
-        out.push(json!({"spec": "google://gemini-2.5-pro", "source": "подписка Google (Code Assist)"}));
+        out.push(
+            json!({"spec": "google://gemini-2.5-pro", "source": "подписка Google (Code Assist)"}),
+        );
     }
     for (id, env_name, base, model) in OAI_COMPAT {
         if has(env_name) {
@@ -845,15 +991,29 @@ mod tests {
 
         // скан источников видит все три файла
         let sources = import_sources(&ctx);
-        let f = |s: &str| sources.iter().find(|x| x.service == s).map(|x| x.found).unwrap_or(false);
-        assert!(f("claude") && f("chatgpt") && f("opencode"), "все источники найдены");
+        let f = |s: &str| {
+            sources
+                .iter()
+                .find(|x| x.service == s)
+                .map(|x| x.found)
+                .unwrap_or(false)
+        };
+        assert!(
+            f("claude") && f("chatgpt") && f("opencode"),
+            "все источники найдены"
+        );
 
         // импорт Claude
         let c = import_from_cli(&ctx, "claude").unwrap();
         assert!(c.spec.starts_with("claude://"));
         assert_eq!(c.subscription, "max");
-        let ks = KeyStore { path: Some(ws.join(".sint/keys.env")) };
-        assert_eq!(ks.get("CLAUDE_OAUTH_TOKEN").as_deref(), Some("sk-ant-oat01-test"));
+        let ks = KeyStore {
+            path: Some(ws.join(".sint/keys.env")),
+        };
+        assert_eq!(
+            ks.get("CLAUDE_OAUTH_TOKEN").as_deref(),
+            Some("sk-ant-oat01-test")
+        );
         // статус отдаёт запись
         let st = status(&ctx);
         assert_eq!(st["connections"].as_array().unwrap().len(), 1);
@@ -868,19 +1028,34 @@ mod tests {
         // импорт OpenCode: по записи на провайдера, copilot пропущен
         let c3 = import_from_cli(&ctx, "opencode").unwrap();
         assert_eq!(c3.label, "opencode: anthropic", "первая запись — антропик");
-        assert_eq!(ks.get("ANTHROPIC_API_KEY").as_deref(), Some("sk-ant-api03-oc"));
+        assert_eq!(
+            ks.get("ANTHROPIC_API_KEY").as_deref(),
+            Some("sk-ant-api03-oc")
+        );
         assert_eq!(ks.get("OPENROUTER_API_KEY").as_deref(), Some("sk-or-test"));
         let st_oc = status(&ctx);
         let oc: Vec<&Value> = st_oc["connections"]
-            .as_array().unwrap().iter()
-            .filter(|c| c["service"] == json!("opencode")).collect();
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["service"] == json!("opencode"))
+            .collect();
         assert_eq!(oc.len(), 3, "anthropic + openai + openrouter");
         assert!(
-            oc.iter().any(|c| c["spec"].as_str().unwrap().contains("?env=OPENROUTER_API_KEY")),
+            oc.iter().any(|c| c["spec"]
+                .as_str()
+                .unwrap()
+                .contains("?env=OPENROUTER_API_KEY")),
             "спека openai-совместимого с ?env="
         );
-        assert!(st_oc["available_specs"].as_array().unwrap().iter()
-            .any(|s| s["spec"].as_str().unwrap().contains("?env=OPENROUTER_API_KEY")));
+        assert!(st_oc["available_specs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["spec"]
+                .as_str()
+                .unwrap()
+                .contains("?env=OPENROUTER_API_KEY")));
 
         // дубликат: повторный импорт claude заменяет запись (не плодит)
         let _ = import_from_cli(&ctx, "claude").unwrap();
@@ -891,7 +1066,12 @@ mod tests {
             "claude+chatgpt+opencode×3 (по записи на провайдера)"
         );
         assert_eq!(
-            st["connections"].as_array().unwrap().iter().filter(|c| c["service"] == json!("claude")).count(),
+            st["connections"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|c| c["service"] == json!("claude"))
+                .count(),
             1
         );
 
@@ -907,13 +1087,28 @@ mod tests {
         disconnect(&ctx, &cid).unwrap();
         let st = status(&ctx);
         assert_eq!(st["connections"].as_array().unwrap().len(), 4);
-        assert!(ks.get("CLAUDE_OAUTH_TOKEN").is_none(), "ключ убран из keys.env");
+        assert!(
+            ks.get("CLAUDE_OAUTH_TOKEN").is_none(),
+            "ключ убран из keys.env"
+        );
 
         // ручное подключение chatgpt парой access|refresh
-        let cm = connect_manual(&ctx, "chatgpt", "at-manual-1234567|rt-manual-7654321", "acc-9").unwrap();
+        let cm = connect_manual(
+            &ctx,
+            "chatgpt",
+            "at-manual-1234567|rt-manual-7654321",
+            "acc-9",
+        )
+        .unwrap();
         assert!(cm.refreshable);
-        assert_eq!(ks.get("CHATGPT_ACCESS_TOKEN").as_deref(), Some("at-manual-1234567"));
-        assert_eq!(ks.get("CHATGPT_REFRESH_TOKEN").as_deref(), Some("rt-manual-7654321"));
+        assert_eq!(
+            ks.get("CHATGPT_ACCESS_TOKEN").as_deref(),
+            Some("at-manual-1234567")
+        );
+        assert_eq!(
+            ks.get("CHATGPT_REFRESH_TOKEN").as_deref(),
+            Some("rt-manual-7654321")
+        );
 
         // ручное подключение gemini ключом
         let cg = connect_manual(&ctx, "gemini", "AIza-test", "").unwrap();
@@ -936,19 +1131,30 @@ mod tests {
     fn manual_opencode_google_connect() {
         let hd = tmp_home("manual-og");
         let (ctx, _s) = ctx_with(&hd.0);
-        let ks = KeyStore { path: Some(ctx.keystore.clone().unwrap()) };
+        let ks = KeyStore {
+            path: Some(ctx.keystore.clone().unwrap()),
+        };
         // OpenCode Go: ключ → OPENCODE_API_KEY + ЯВНАЯ спека zen://
         // (effective не должен оставаться mock://demo ни на одной версии).
         let oc = connect_manual(&ctx, "opencode", "oc-manual-key-123", "").unwrap();
         assert_eq!(oc.spec, "zen://gpt-5.3-codex");
         assert!(oc.subscription.contains("go"));
-        assert_eq!(ks.get("OPENCODE_API_KEY").as_deref(), Some("oc-manual-key-123"));
+        assert_eq!(
+            ks.get("OPENCODE_API_KEY").as_deref(),
+            Some("oc-manual-key-123")
+        );
         // Google: пара "access|refresh" → оба ключа + refreshable
         let g = connect_manual(&ctx, "google", "gac-manual-123|grt-manual-456", "").unwrap();
         assert_eq!(g.spec, "google://gemini-2.5-pro");
         assert!(g.refreshable);
-        assert_eq!(ks.get("GOOGLE_OAUTH_ACCESS_TOKEN").as_deref(), Some("gac-manual-123"));
-        assert_eq!(ks.get("GOOGLE_OAUTH_REFRESH_TOKEN").as_deref(), Some("grt-manual-456"));
+        assert_eq!(
+            ks.get("GOOGLE_OAUTH_ACCESS_TOKEN").as_deref(),
+            Some("gac-manual-123")
+        );
+        assert_eq!(
+            ks.get("GOOGLE_OAUTH_REFRESH_TOKEN").as_deref(),
+            Some("grt-manual-456")
+        );
         // только access — без refresh, честно refreshable: false
         let g2 = connect_manual(&ctx, "google", "gac-only-789", "").unwrap();
         assert!(!g2.refreshable);
@@ -957,7 +1163,10 @@ mod tests {
         // Повторное подключение ЗАМЕНЯЕТ запись того же сервиса (старая
         // удаляется вместе с ключами) — disconnect по старому id не нужен.
         let oc2 = connect_manual(&ctx, "opencode", "oc-manual-key-456", "").unwrap();
-        assert_eq!(ks.get("OPENCODE_API_KEY").as_deref(), Some("oc-manual-key-456"));
+        assert_eq!(
+            ks.get("OPENCODE_API_KEY").as_deref(),
+            Some("oc-manual-key-456")
+        );
         disconnect(&ctx, &oc2.id).unwrap();
         assert_eq!(ks.get("OPENCODE_API_KEY"), None);
         disconnect(&ctx, &g2.id).unwrap();
@@ -983,14 +1192,20 @@ mod tests {
         assert_eq!(c.spec, "openai://gpt-4o-mini");
         assert_eq!(c.subscription, "api");
         assert!(c.label.contains("API-ключ"));
-        let ks = KeyStore { path: Some(ws.join(".sint/keys.env")) };
+        let ks = KeyStore {
+            path: Some(ws.join(".sint/keys.env")),
+        };
         assert_eq!(ks.get("OPENAI_API_KEY").as_deref(), Some("sk-codex-key"));
         // повторный импорт не плодит записи
         let _ = import_from_cli(&ctx, "chatgpt").unwrap();
         let st = status(&ctx);
         assert_eq!(
-            st["connections"].as_array().unwrap().iter()
-                .filter(|c| c["service"] == json!("chatgpt")).count(),
+            st["connections"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|c| c["service"] == json!("chatgpt"))
+                .count(),
             1
         );
         if let Some(h) = old_home {
@@ -1020,7 +1235,10 @@ mod tests {
         let back = Connections::load(&p);
         assert_eq!(back.connections.len(), 1);
         assert_eq!(back.connections[0].subscription, "plus");
-        assert_eq!(back.connections[0].keys_written, vec!["CHATGPT_ACCESS_TOKEN"]);
+        assert_eq!(
+            back.connections[0].keys_written,
+            vec!["CHATGPT_ACCESS_TOKEN"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

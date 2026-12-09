@@ -13,7 +13,11 @@ fn run_src(src: &str) -> Result<Vec<Value>, sint_brev::clause::BrevError> {
     Machine::new(src, 0, 0, tx)?.run()
 }
 
-fn run_src_limited(src: &str, fuel: u64, depth: u64) -> Result<Vec<Value>, sint_brev::clause::BrevError> {
+fn run_src_limited(
+    src: &str,
+    fuel: u64,
+    depth: u64,
+) -> Result<Vec<Value>, sint_brev::clause::BrevError> {
     let (tx, _rx) = mpsc::channel();
     Machine::new(src, fuel, depth, tx)?.run()
 }
@@ -105,7 +109,11 @@ grade(50)."#,
 #[test]
 fn if_is_lazy_only_taken_branch() {
     let v = last("if true then 1 else 1 / 0.");
-    assert_eq!(v, Value::Num(1.0), "невзятая ветка с ошибкой не вычисляется");
+    assert_eq!(
+        v,
+        Value::Num(1.0),
+        "невзятая ветка с ошибкой не вычисляется"
+    );
     run_src("if false then 1 / 0 else 2.").unwrap();
     let err = run_src("if true then 1 / 0 else 2.").unwrap_err();
     assert_eq!(err.code, ErrorCode::ERuntime);
@@ -126,8 +134,8 @@ fn budgets_depth() {
 #[test]
 fn budgets_not_catchable_by_attempt() {
     // тело лямбды вычисляется внутри attempt, но E-FUEL прорывается наружу
-    let err = run_src_limited("loop(n) = loop(n + 1).\nattempt(\\() loop(0)).", 100, 0)
-        .unwrap_err();
+    let err =
+        run_src_limited("loop(n) = loop(n + 1).\nattempt(\\() loop(0)).", 100, 0).unwrap_err();
     assert_eq!(err.code, ErrorCode::EFuel, "{err}");
 }
 
@@ -229,8 +237,7 @@ fn e2e_examples_directory_programs() {
         let path = format!("{dir}/{name}");
         let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
         let (tx, rx) = mpsc::channel();
-        let mut m =
-            Machine::new(&src, 100_000, 500, tx).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mut m = Machine::new(&src, 100_000, 500, tx).unwrap_or_else(|e| panic!("{name}: {e}"));
         m.run().unwrap_or_else(|e| panic!("{name}: {e}"));
         let _ = rx.try_recv();
     }

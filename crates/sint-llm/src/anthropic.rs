@@ -4,7 +4,10 @@
 //! tool-вызовы → блоки `tool_use`, результаты → пользовательские блоки
 //! `tool_result`. Стриминг — SSE-события `content_block_delta` и др.
 
-use super::{sse_data, ChatRequest, ChatResponse, CurlTransport, LlmError, Provider, Role, StreamDelta, ToolCall, ToolDef, Usage};
+use super::{
+    sse_data, ChatRequest, ChatResponse, CurlTransport, LlmError, Provider, Role, StreamDelta,
+    ToolCall, ToolDef, Usage,
+};
 use serde_json::{json, Value};
 
 pub struct AnthropicProvider {
@@ -31,7 +34,11 @@ pub enum AuthMode {
 }
 
 impl AnthropicProvider {
-    pub fn new(base_url: impl Into<String>, api_key: Option<String>, model: impl Into<String>) -> Self {
+    pub fn new(
+        base_url: impl Into<String>,
+        api_key: Option<String>,
+        model: impl Into<String>,
+    ) -> Self {
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             api_key,
@@ -45,7 +52,11 @@ impl AnthropicProvider {
     }
 
     /// OAuth-провайдер для токена подписки Claude (Pro/Max).
-    pub fn new_oauth(base_url: impl Into<String>, access_token: String, model: impl Into<String>) -> Self {
+    pub fn new_oauth(
+        base_url: impl Into<String>,
+        access_token: String,
+        model: impl Into<String>,
+    ) -> Self {
         Self {
             auth: AuthMode::OAuthBearer,
             ..Self::new(base_url, Some(access_token), model)
@@ -95,7 +106,10 @@ impl AnthropicProvider {
 
     fn error_from(out: &str) -> LlmError {
         let v: Value = serde_json::from_str(out.trim()).unwrap_or(Value::Null);
-        let msg = v["error"]["message"].as_str().unwrap_or("ошибка API").to_string();
+        let msg = v["error"]["message"]
+            .as_str()
+            .unwrap_or("ошибка API")
+            .to_string();
         LlmError::Http {
             status: v["error"]["type"]
                 .as_str()
@@ -147,8 +161,8 @@ pub fn anthropic_messages(req: &ChatRequest) -> Vec<Value> {
                     blocks.push(json!({"type": "text", "text": m.content}));
                 }
                 for tc in &m.tool_calls {
-                    let input: Value = serde_json::from_str(&tc.arguments)
-                        .unwrap_or_else(|_| json!({}));
+                    let input: Value =
+                        serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
                     blocks.push(json!({
                         "type": "tool_use",
                         "id": tc.id,
@@ -225,13 +239,24 @@ pub fn anthropic_stream_event(acc: &mut AnthropicStreamAcc, data: &str) -> Optio
         Err(_) => return None,
     };
     if !v["error"].is_null() {
-        return Some(v["error"]["message"].as_str().unwrap_or("ошибка API").to_string());
+        return Some(
+            v["error"]["message"]
+                .as_str()
+                .unwrap_or("ошибка API")
+                .to_string(),
+        );
     }
     match v["type"].as_str() {
         Some("message_start") => {
-            acc.model = v["message"]["model"].as_str().unwrap_or_default().to_string();
+            acc.model = v["message"]["model"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
             let it = v["message"]["usage"]["input_tokens"].as_u64().unwrap_or(0);
-            acc.usage = Some(Usage { input_tokens: it, output_tokens: 0 });
+            acc.usage = Some(Usage {
+                input_tokens: it,
+                output_tokens: 0,
+            });
             None
         }
         Some("content_block_start") => {
@@ -255,7 +280,8 @@ pub fn anthropic_stream_event(acc: &mut AnthropicStreamAcc, data: &str) -> Optio
                     acc.last_delta = Some(t.to_string());
                 }
                 Some("input_json_delta") => {
-                    acc.args.push_str(d["partial_json"].as_str().unwrap_or_default());
+                    acc.args
+                        .push_str(d["partial_json"].as_str().unwrap_or_default());
                 }
                 _ => {}
             }
@@ -281,7 +307,11 @@ impl AnthropicStreamAcc {
             tool_calls.push(ToolCall {
                 id: id.clone(),
                 name: name.clone(),
-                arguments: if self.args.is_empty() { "{}".into() } else { self.args.clone() },
+                arguments: if self.args.is_empty() {
+                    "{}".into()
+                } else {
+                    self.args.clone()
+                },
             });
         }
         ChatResponse {
@@ -314,9 +344,7 @@ impl Provider for AnthropicProvider {
             let url = self.url();
             let headers = self.headers();
             let transport = self.transport.clone();
-            let out = super::with_retry(3, move |_| {
-                transport.post(&url, &headers, &body, None)
-            })?;
+            let out = super::with_retry(3, move |_| transport.post(&url, &headers, &body, None))?;
             let resp = parse_anthropic_response(&out)?;
             self.tokens += resp.usage.as_ref().map(Usage::total).unwrap_or_default();
             return Ok(resp);
@@ -348,14 +376,18 @@ impl Provider for AnthropicProvider {
                         acc.last_error = Some(ev);
                     }
                     if let Some(t) = &acc.last_delta {
-                        on_delta(StreamDelta { text: Some(t.clone()) });
+                        on_delta(StreamDelta {
+                            text: Some(t.clone()),
+                        });
                     }
                     acc.last_delta = None;
                 }
             };
             let out = transport.post(&url, &headers, &body, Some(&mut on_line))?;
             if let Some(e) = acc.last_error.take() {
-                return Err(Self::error_from(&format!("{{\"error\":{{\"message\":\"{e}\"}}}}")));
+                return Err(Self::error_from(&format!(
+                    "{{\"error\":{{\"message\":\"{e}\"}}}}"
+                )));
             }
             if acc.content.is_empty() && acc.tool_idx.is_none() {
                 let v: Value = serde_json::from_str(out.trim()).unwrap_or(Value::Null);
@@ -391,11 +423,19 @@ mod tests {
                 Message::user("задача"),
                 Message::assistant_with_calls(
                     "делаю",
-                    vec![ToolCall { id: "tu1".into(), name: "bash".into(), arguments: "{\"command\":\"ls\"}".into() }],
+                    vec![ToolCall {
+                        id: "tu1".into(),
+                        name: "bash".into(),
+                        arguments: "{\"command\":\"ls\"}".into(),
+                    }],
                 ),
                 Message::tool("tu1", "bash", "exit=0\na.py"),
             ],
-            tools: vec![ToolDef { name: "bash".into(), description: "запуск".into(), parameters: json!({"type":"object"}) }],
+            tools: vec![ToolDef {
+                name: "bash".into(),
+                description: "запуск".into(),
+                parameters: json!({"type":"object"}),
+            }],
             temperature: 0.7,
             max_tokens: None,
             stream: false,
@@ -452,8 +492,14 @@ mod tests {
     #[test]
     fn text_stream_accumulates() {
         let mut acc = AnthropicStreamAcc::default();
-        anthropic_stream_event(&mut acc, r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"при"}}"#);
-        anthropic_stream_event(&mut acc, r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"вет"}}"#);
+        anthropic_stream_event(
+            &mut acc,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"при"}}"#,
+        );
+        anthropic_stream_event(
+            &mut acc,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"вет"}}"#,
+        );
         assert_eq!(acc.content, "привет");
         assert_eq!(acc.last_delta.as_deref(), Some("вет"));
     }

@@ -9,7 +9,10 @@ use sint_oracles::{ArtifactFile, Candidate, OracleEnv, Sieve};
 
 /// Прогнать Sieve по контракту на файлах workspace (общая функция —
 /// используется и инструментом, и финальной проверкой агента).
-pub fn run_contract_oracle(root: &std::path::Path, contract: &sint_contracts::Contract) -> (bool, Vec<String>) {
+pub fn run_contract_oracle(
+    root: &std::path::Path,
+    contract: &sint_contracts::Contract,
+) -> (bool, Vec<String>) {
     let mut lines = Vec::new();
     // Целевой артефакт: если есть на диске — берём; иначе фиксируем отсутствие.
     let art_path = root.join(&contract.artifact.path);
@@ -20,7 +23,10 @@ pub fn run_contract_oracle(root: &std::path::Path, contract: &sint_contracts::Co
                 content,
             }],
             Err(e) => {
-                lines.push(format!("FAIL: артефакт {} не читается: {e}", contract.artifact.path));
+                lines.push(format!(
+                    "FAIL: артефакт {} не читается: {e}",
+                    contract.artifact.path
+                ));
                 return (false, lines);
             }
         }
@@ -212,7 +218,10 @@ mod tests {
   (artifact (kind code) (language python) (path "solve.py"))
   (input (path "tests/test_solve.py") (content "{escaped}"))
   (oracle (pytest "tests/test_solve.py")))"#,
-                escaped = test_py.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
+                escaped = test_py
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('\n', "\\n")
             ),
         )
         .unwrap();

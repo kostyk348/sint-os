@@ -86,8 +86,7 @@ impl SxpClient {
         if n == 0 {
             return Err("SXP: сервер закрыл поток".into());
         }
-        serde_json::from_str(line.trim())
-            .map_err(|e| format!("SXP: ответ не NDJSON: {e}"))
+        serde_json::from_str(line.trim()).map_err(|e| format!("SXP: ответ не NDJSON: {e}"))
     }
 
     fn check_ok(&self, resp: &Value) -> Result<Value, String> {
@@ -415,13 +414,25 @@ mod tests {
 
     #[test]
     fn fingerprint_stable_and_sensitive() {
-        let a = vec![ToolStub { name: "t".into(), summary: "s".into(), hash: "h".into() }];
+        let a = vec![ToolStub {
+            name: "t".into(),
+            summary: "s".into(),
+            hash: "h".into(),
+        }];
         let b = a.clone();
         assert_eq!(fingerprint(&a), fingerprint(&b));
-        let c = vec![ToolStub { name: "t".into(), summary: "s2".into(), hash: "h".into() }];
+        let c = vec![ToolStub {
+            name: "t".into(),
+            summary: "s2".into(),
+            hash: "h".into(),
+        }];
         assert_ne!(fingerprint(&a), fingerprint(&c));
         let mut d = a.clone();
-        d.push(ToolStub { name: "u".into(), summary: "x".into(), hash: "z".into() });
+        d.push(ToolStub {
+            name: "u".into(),
+            summary: "x".into(),
+            hash: "z".into(),
+        });
         assert_ne!(fingerprint(&a), fingerprint(&d));
     }
 

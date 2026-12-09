@@ -274,15 +274,20 @@ impl SintMessage {
             }
         }
         let get = |k: &str| hm.get(k).cloned();
-        let strip_angle = |v: String| v.trim().trim_start_matches('<').trim_end_matches('>').to_string();
+        let strip_angle = |v: String| {
+            v.trim()
+                .trim_start_matches('<')
+                .trim_end_matches('>')
+                .to_string()
+        };
 
-        let message_id = strip_angle(get("message-id").ok_or_else(|| {
-            VaultError::Parse("нет заголовка Message-ID".into())
-        })?);
+        let message_id = strip_angle(
+            get("message-id")
+                .ok_or_else(|| VaultError::Parse("нет заголовка Message-ID".into()))?,
+        );
         let in_reply_to = get("in-reply-to").map(strip_angle);
         let state = SintState::parse(
-            &get("x-sint-state")
-                .ok_or_else(|| VaultError::Parse("нет X-SINT-State".into()))?,
+            &get("x-sint-state").ok_or_else(|| VaultError::Parse("нет X-SINT-State".into()))?,
         )
         .ok_or_else(|| VaultError::Parse("неизвестное X-SINT-State".into()))?;
         let contract_id = get("x-acp-contract-id")
@@ -295,8 +300,7 @@ impl SintMessage {
             .unwrap_or(0);
         let prev_hash = get("x-prev-hash").unwrap_or_else(|| GENESIS.into());
         let state_hash = get("x-state-hash").unwrap_or_default();
-        let metrics = get("x-homeo-metrics")
-            .and_then(|v| serde_json::from_str(&v).ok());
+        let metrics = get("x-homeo-metrics").and_then(|v| serde_json::from_str(&v).ok());
 
         let content_type = get("content-type").unwrap_or_default();
         let boundary = content_type
@@ -419,7 +423,8 @@ pub fn b64_decode(s: &str) -> Result<Vec<u8>, VaultError> {
         let v = B64_ALPHABET
             .iter()
             .position(|&a| a as char == c)
-            .ok_or_else(|| VaultError::Parse(format!("некорректный символ base64: {c}")))? as u32;
+            .ok_or_else(|| VaultError::Parse(format!("некорректный символ base64: {c}")))?
+            as u32;
         acc = acc << 6 | v;
         bits += 6;
         if bits >= 8 {
@@ -436,7 +441,11 @@ pub fn b64_decode(s: &str) -> Result<Vec<u8>, VaultError> {
 pub enum VaultError {
     Io(std::io::Error),
     Parse(String),
-    Chain { at: usize, expected: String, got: String },
+    Chain {
+        at: usize,
+        expected: String,
+        got: String,
+    },
 }
 
 impl fmt::Display for VaultError {
@@ -649,8 +658,14 @@ mod tests {
             SintState::Draft,
             reply,
             vec![
-                Part::text("text/x-brev", format!("(patch (target \"a.py\") (append (text \"{marker}\")))")),
-                Part::bytes("application/octet-stream", vec![0u8, 1, 250, 255, nonce as u8]),
+                Part::text(
+                    "text/x-brev",
+                    format!("(patch (target \"a.py\") (append (text \"{marker}\")))"),
+                ),
+                Part::bytes(
+                    "application/octet-stream",
+                    vec![0u8, 1, 250, 255, nonce as u8],
+                ),
             ],
         );
         m.nonce = nonce;
@@ -659,7 +674,12 @@ mod tests {
 
     #[test]
     fn base64_roundtrip() {
-        for data in [vec![], vec![0], vec![255u8; 100], (0..255u8).collect::<Vec<u8>>()] {
+        for data in [
+            vec![],
+            vec![0],
+            vec![255u8; 100],
+            (0..255u8).collect::<Vec<u8>>(),
+        ] {
             let enc = b64_encode(&data);
             assert_eq!(b64_decode(&enc).unwrap(), data);
         }
@@ -750,7 +770,9 @@ mod tests {
         let bus = Bus::new();
         let rx = bus.subscribe();
         bus.publish("{\"step\":1}");
-        let got = rx.recv_timeout(std::time::Duration::from_millis(200)).unwrap();
+        let got = rx
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .unwrap();
         assert!(got.contains("\"step\":1"));
     }
 

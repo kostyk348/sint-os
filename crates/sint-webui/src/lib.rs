@@ -2,9 +2,9 @@
 //! навыки, SXP) и полноценный программный API — чат со стримингом, ключи,
 //! тарифные планы, журнал расхода. См. api.rs.
 
+pub mod api;
 pub mod bots;
 pub mod connections;
-pub mod api;
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
@@ -22,7 +22,11 @@ pub fn serve(ctx: ServeCtx, addr: &str) -> std::io::Result<()> {
         "[sint-webui] сервер: http://{addr} (ваулт: {}, сессии: {}{})",
         ctx.vault.display(),
         ctx.sessions.display(),
-        if ctx.workspace.is_some() { ", чат: вкл" } else { ", чат: выкл" }
+        if ctx.workspace.is_some() {
+            ", чат: вкл"
+        } else {
+            ", чат: выкл"
+        }
     );
     serve_on(listener, ctx)
 }
@@ -131,7 +135,11 @@ fn status_text(code: u16) -> &'static str {
 fn route(base: &Path, sessions: &Path, path: &str) -> (u16, &'static str, Vec<u8>) {
     let path = path.split('?').next().unwrap_or(path);
     match path {
-        "/" => (200, "text/html; charset=utf-8", INDEX_HTML.as_bytes().to_vec()),
+        "/" => (
+            200,
+            "text/html; charset=utf-8",
+            INDEX_HTML.as_bytes().to_vec(),
+        ),
         "/api/meta" => (
             200,
             "application/json; charset=utf-8",
@@ -147,7 +155,9 @@ fn route(base: &Path, sessions: &Path, path: &str) -> (u16, &'static str, Vec<u8
             Err(e) => (
                 200,
                 "application/json; charset=utf-8",
-                serde_json::json!({"runs": [], "error": e}).to_string().into_bytes(),
+                serde_json::json!({"runs": [], "error": e})
+                    .to_string()
+                    .into_bytes(),
             ),
         },
         "/api/sessions" => (
@@ -165,12 +175,16 @@ fn route(base: &Path, sessions: &Path, path: &str) -> (u16, &'static str, Vec<u8
                     Some(evs) => (
                         200,
                         "application/json; charset=utf-8",
-                        serde_json::json!({ "events": evs }).to_string().into_bytes(),
+                        serde_json::json!({ "events": evs })
+                            .to_string()
+                            .into_bytes(),
                     ),
                     None => (
                         404,
                         "application/json; charset=utf-8",
-                        serde_json::json!({"error": "сессия не найдена"}).to_string().into_bytes(),
+                        serde_json::json!({"error": "сессия не найдена"})
+                            .to_string()
+                            .into_bytes(),
                     ),
                 };
             }
@@ -201,7 +215,9 @@ fn route(base: &Path, sessions: &Path, path: &str) -> (u16, &'static str, Vec<u8
                     Err(e) => (
                         404,
                         "application/json; charset=utf-8",
-                        serde_json::json!({"error": e.to_string()}).to_string().into_bytes(),
+                        serde_json::json!({"error": e.to_string()})
+                            .to_string()
+                            .into_bytes(),
                     ),
                 }
             } else {
@@ -225,10 +241,16 @@ fn runs_json(base: &Path) -> Result<String, String> {
         .collect();
     dirs.sort();
     for d in dirs {
-        let run_id = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let run_id = d
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         if let Ok(v) = Vault::open(base, &run_id) {
             let msgs = v.messages();
-            let contract = msgs.first().map(|m| m.contract_id.clone()).unwrap_or_default();
+            let contract = msgs
+                .first()
+                .map(|m| m.contract_id.clone())
+                .unwrap_or_default();
             let last_state = msgs.last().map(|m| m.state.as_str()).unwrap_or("-");
             let tokens = msgs
                 .iter()
@@ -308,7 +330,9 @@ fn artifact_json(vault: &Vault) -> (u16, &'static str, Vec<u8>) {
         None => (
             404,
             "application/json; charset=utf-8",
-            serde_json::json!({"error": "артефакт ещё не принят"}).to_string().into_bytes(),
+            serde_json::json!({"error": "артефакт ещё не принят"})
+                .to_string()
+                .into_bytes(),
         ),
     }
 }
@@ -320,13 +344,17 @@ fn raw_json(vault: &Vault, n: usize) -> (u16, &'static str, Vec<u8>) {
             Err(e) => (
                 500,
                 "application/json; charset=utf-8",
-                serde_json::json!({"error": e.to_string()}).to_string().into_bytes(),
+                serde_json::json!({"error": e.to_string()})
+                    .to_string()
+                    .into_bytes(),
             ),
         },
         None => (
             404,
             "application/json; charset=utf-8",
-            serde_json::json!({"error": "нет такого сообщения"}).to_string().into_bytes(),
+            serde_json::json!({"error": "нет такого сообщения"})
+                .to_string()
+                .into_bytes(),
         ),
     }
 }
@@ -334,12 +362,17 @@ fn raw_json(vault: &Vault, n: usize) -> (u16, &'static str, Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sint_eml::SintMessage;
     use sint_eml::Part;
+    use sint_eml::SintMessage;
 
     fn make_vault(base: &Path) {
         let mut v = Vault::create(base, "r-web").unwrap();
-        let mut spec = SintMessage::new("c-web", SintState::Spec, None, vec![Part::text("text/x-brev", "(contract (id \"c-web\"))")]);
+        let mut spec = SintMessage::new(
+            "c-web",
+            SintState::Spec,
+            None,
+            vec![Part::text("text/x-brev", "(contract (id \"c-web\"))")],
+        );
         v.append(&mut spec).unwrap();
         let mut acc = SintMessage::new(
             "c-web",
@@ -481,7 +514,10 @@ mod tests {
         let (st, _) = get("/api/v1/skills");
         assert_eq!(st, 200);
 
-        let (st, _) = post("/api/v1/chat", r#"{"task":"создай и исполни hello скрипт"}"#);
+        let (st, _) = post(
+            "/api/v1/chat",
+            r#"{"task":"создай и исполни hello скрипт"}"#,
+        );
         assert_eq!(st, 200, "чат mock-провайдером должен отвечать 200");
 
         // ━━ боты: засев → список → upsert → чат с ботом → удаление ━━

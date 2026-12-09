@@ -89,10 +89,16 @@ pub struct ToolResult {
 
 impl ToolResult {
     pub fn ok(output: impl Into<String>) -> Self {
-        Self { ok: true, output: output.into() }
+        Self {
+            ok: true,
+            output: output.into(),
+        }
     }
     pub fn err(output: impl Into<String>) -> Self {
-        Self { ok: false, output: output.into() }
+        Self {
+            ok: false,
+            output: output.into(),
+        }
     }
     /// Усечь вывод до лимита контекста (по границе символа).
     pub fn capped(mut self, max: usize) -> Self {
@@ -287,7 +293,10 @@ mod tests {
     #[test]
     fn resolve_keeps_paths_in_root() {
         let ctx = ToolCtx::new("/tmp/ws", 10, 100);
-        assert_eq!(ctx.resolve("a/b.py").unwrap(), PathBuf::from("/tmp/ws/a/b.py"));
+        assert_eq!(
+            ctx.resolve("a/b.py").unwrap(),
+            PathBuf::from("/tmp/ws/a/b.py")
+        );
         assert_eq!(ctx.resolve("./x").unwrap(), PathBuf::from("/tmp/ws/x"));
         assert_eq!(ctx.resolve("").unwrap(), PathBuf::from("/tmp/ws"));
         assert_eq!(
@@ -315,7 +324,17 @@ mod tests {
     fn registry_dispatch_and_defs() {
         let reg = default_registry();
         let names = reg.names();
-        for expected in ["bash", "read_file", "write_file", "edit_file", "glob", "grep", "ls", "oracle", "done"] {
+        for expected in [
+            "bash",
+            "read_file",
+            "write_file",
+            "edit_file",
+            "glob",
+            "grep",
+            "ls",
+            "oracle",
+            "done",
+        ] {
             assert!(names.contains(&expected.to_string()), "{expected}");
         }
         let defs = reg.defs();

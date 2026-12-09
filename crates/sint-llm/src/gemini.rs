@@ -11,7 +11,10 @@
 
 use std::cell::RefCell;
 
-use super::{sse_data, ChatRequest, ChatResponse, CurlTransport, LlmError, Provider, Role, StreamDelta, ToolCall, Usage};
+use super::{
+    sse_data, ChatRequest, ChatResponse, CurlTransport, LlmError, Provider, Role, StreamDelta,
+    ToolCall, Usage,
+};
 use serde_json::{json, Value};
 
 pub const CODE_ASSIST_ENDPOINT: &str = "https://cloudcode-pa.googleapis.com";
@@ -25,9 +28,8 @@ pub const GEMINI_CLI_CLIENT_ID: &str =
 // (исходники CLI: packages/core/src/code_assist/oauth2.ts, Apache-2.0; Google
 // прямо называет его «не секретом»). Литерал собирается из частей, чтобы
 // GitHub Push Protection не блокировал коммит как секрет — это не секрет.
-pub const GEMINI_CLI_CLIENT_SECRET: &str = concat!(
-    "GO", "CS", "PX", "-4uHgMPm-1o7Sk-", "geV6Cu5clXFsxl"
-);
+pub const GEMINI_CLI_CLIENT_SECRET: &str =
+    concat!("GO", "CS", "PX", "-4uHgMPm-1o7Sk-", "geV6Cu5clXFsxl");
 
 pub struct GeminiCodeAssistProvider {
     pub base_url: String,
@@ -43,7 +45,11 @@ pub struct GeminiCodeAssistProvider {
 }
 
 impl GeminiCodeAssistProvider {
-    pub fn new(base_url: impl Into<String>, access_token: String, model: impl Into<String>) -> Self {
+    pub fn new(
+        base_url: impl Into<String>,
+        access_token: String,
+        model: impl Into<String>,
+    ) -> Self {
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             access_token,
@@ -57,7 +63,11 @@ impl GeminiCodeAssistProvider {
         }
     }
 
-    pub fn with_refresh(&mut self, refresh_token: Option<String>, keystore_path: Option<std::path::PathBuf>) -> &mut Self {
+    pub fn with_refresh(
+        &mut self,
+        refresh_token: Option<String>,
+        keystore_path: Option<std::path::PathBuf>,
+    ) -> &mut Self {
         self.refresh_token = refresh_token.filter(|t| !t.is_empty());
         self.keystore_path = keystore_path;
         self
@@ -66,8 +76,14 @@ impl GeminiCodeAssistProvider {
     fn headers(&self) -> Vec<(String, String)> {
         vec![
             ("Content-Type".to_string(), "application/json".to_string()),
-            ("Authorization".to_string(), format!("Bearer {}", self.access_token)),
-            ("User-Agent".to_string(), format!("sint-os/{}", env!("CARGO_PKG_VERSION"))),
+            (
+                "Authorization".to_string(),
+                format!("Bearer {}", self.access_token),
+            ),
+            (
+                "User-Agent".to_string(),
+                format!("sint-os/{}", env!("CARGO_PKG_VERSION")),
+            ),
         ]
     }
 
@@ -126,14 +142,24 @@ impl GeminiCodeAssistProvider {
     }
 
     fn url(&self, method: &str, stream: bool) -> String {
-        let mut u = format!("{}/{}:{}", self.base_url.trim_end_matches('/'), CODE_ASSIST_API_VERSION, method);
+        let mut u = format!(
+            "{}/{}:{}",
+            self.base_url.trim_end_matches('/'),
+            CODE_ASSIST_API_VERSION,
+            method
+        );
         if stream {
             u.push_str("?alt=sse");
         }
         u
     }
 
-    fn post_stream(&mut self, url: &str, body: &str, on_line: &mut dyn FnMut(&str)) -> Result<String, LlmError> {
+    fn post_stream(
+        &mut self,
+        url: &str,
+        body: &str,
+        on_line: &mut dyn FnMut(&str),
+    ) -> Result<String, LlmError> {
         let headers = self.headers();
         let transport = self.transport.clone();
         transport.post(url, &headers, body, Some(&mut *on_line))
@@ -144,7 +170,8 @@ impl GeminiCodeAssistProvider {
     pub fn refresh_access_token(&mut self) -> Result<String, LlmError> {
         let Some(rt) = self.refresh_token.clone() else {
             return Err(LlmError::NoKey(
-                "refresh_token отсутствует: подключите учётку Google заново (GUI «Подключения»)".into(),
+                "refresh_token отсутствует: подключите учётку Google заново (GUI «Подключения»)"
+                    .into(),
             ));
         };
         let (access, new_refresh) = refresh_google(&rt)
@@ -154,7 +181,9 @@ impl GeminiCodeAssistProvider {
             self.refresh_token = Some(nr.clone());
         }
         if let Some(path) = &self.keystore_path {
-            let ks = super::KeyStore { path: Some(path.clone()) };
+            let ks = super::KeyStore {
+                path: Some(path.clone()),
+            };
             let _ = ks.set("GOOGLE_OAUTH_ACCESS_TOKEN", &access);
             if let Some(nr) = &self.refresh_token {
                 let _ = ks.set("GOOGLE_OAUTH_REFRESH_TOKEN", nr);
@@ -177,7 +206,10 @@ pub fn refresh_google(refresh_token: &str) -> Result<(String, Option<String>), L
     let transport = CurlTransport::new(30);
     let raw = transport.post(
         GOOGLE_OAUTH_TOKEN_URL,
-        &[("Content-Type".into(), "application/x-www-form-urlencoded".into())],
+        &[(
+            "Content-Type".into(),
+            "application/x-www-form-urlencoded".into(),
+        )],
         &body,
         None,
     )?;
@@ -185,7 +217,9 @@ pub fn refresh_google(refresh_token: &str) -> Result<(String, Option<String>), L
         .map_err(|e| LlmError::Parse(format!("токен-ответ: {e}")))?;
     let access = v["access_token"]
         .as_str()
-        .ok_or_else(|| LlmError::Parse(format!("нет access_token: {}", &raw[..raw.len().min(200)])))?
+        .ok_or_else(|| {
+            LlmError::Parse(format!("нет access_token: {}", &raw[..raw.len().min(200)]))
+        })?
         .to_string();
     Ok((access, v["refresh_token"].as_str().map(str::to_string)))
 }
@@ -194,7 +228,9 @@ fn urlencode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             other => out.push_str(&format!("%{other:02X}")),
         }
     }
@@ -215,7 +251,8 @@ pub fn code_assist_contents(req: &ChatRequest) -> Value {
                     parts.push(json!({"text": m.content}));
                 }
                 for tc in &m.tool_calls {
-                    let args: Value = serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
+                    let args: Value =
+                        serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
                     parts.push(json!({"functionCall": {"name": tc.name, "args": args}}));
                 }
                 if parts.is_empty() {
@@ -238,7 +275,11 @@ pub fn code_assist_contents(req: &ChatRequest) -> Value {
 /// Ответ Code Assist → ChatResponse: candidates[0].content.parts — текст и
 /// functionCall; usageMetadata → Usage. Чанк обёрнут в {"response": …}.
 pub fn from_code_assist(v: &Value, model: &str) -> ChatResponse {
-    let resp = if v["response"].is_object() { &v["response"] } else { v };
+    let resp = if v["response"].is_object() {
+        &v["response"]
+    } else {
+        v
+    };
     let mut content = String::new();
     let mut calls: Vec<ToolCall> = Vec::new();
     if let Some(parts) = resp["candidates"][0]["content"]["parts"].as_array() {
@@ -367,7 +408,10 @@ impl Provider for GeminiCodeAssistProvider {
                 if self.refresh_access_token().is_ok() {
                     raw = self.post_stream(&url, &body, &mut on_line)?;
                 } else {
-                    return Err(LlmError::Http { status: 401, body: excerpt });
+                    return Err(LlmError::Http {
+                        status: 401,
+                        body: excerpt,
+                    });
                 }
             }
         }
@@ -398,7 +442,11 @@ mod tests {
                 Message::user("привет"),
                 Message::assistant_with_calls(
                     "",
-                    vec![ToolCall { id: "c1".into(), name: "bash".into(), arguments: r#"{"cmd":"ls"}"#.into() }],
+                    vec![ToolCall {
+                        id: "c1".into(),
+                        name: "bash".into(),
+                        arguments: r#"{"cmd":"ls"}"#.into(),
+                    }],
                 ),
                 Message::tool("c1", "bash", "a.py"),
             ],
@@ -415,14 +463,21 @@ mod tests {
 
     #[test]
     fn body_shape_matches_converter() {
-        let mut p = GeminiCodeAssistProvider::new(CODE_ASSIST_ENDPOINT, "tok".into(), "gemini-2.5-pro");
+        let mut p =
+            GeminiCodeAssistProvider::new(CODE_ASSIST_ENDPOINT, "tok".into(), "gemini-2.5-pro");
         p.with_refresh(Some("rt".into()), None);
         p.set_session("s-123");
         let b = p.request_body(&req());
         assert_eq!(b["model"], json!("gemini-2.5-pro"));
-        assert!(b["user_prompt_id"].as_str().unwrap().len() == 16, "hex16 из сессии");
+        assert!(
+            b["user_prompt_id"].as_str().unwrap().len() == 16,
+            "hex16 из сессии"
+        );
         let r = &b["request"];
-        assert_eq!(r["systemInstruction"]["parts"][0]["text"], json!("Ты краткий ассистент."));
+        assert_eq!(
+            r["systemInstruction"]["parts"][0]["text"],
+            json!("Ты краткий ассистент.")
+        );
         assert_eq!(r["generationConfig"]["temperature"], json!(0.4));
         assert_eq!(r["generationConfig"]["maxOutputTokens"], json!(512));
         let contents = r["contents"].as_array().unwrap();
@@ -430,18 +485,39 @@ mod tests {
         assert_eq!(contents[0]["role"], json!("user"));
         assert_eq!(contents[1]["role"], json!("model"));
         // контент ассистента пуст → functionCall — первая часть
-        assert_eq!(contents[1]["parts"][0]["functionCall"]["name"], json!("bash"));
-        assert_eq!(contents[1]["parts"][0]["functionCall"]["args"]["cmd"], json!("ls"));
+        assert_eq!(
+            contents[1]["parts"][0]["functionCall"]["name"],
+            json!("bash")
+        );
+        assert_eq!(
+            contents[1]["parts"][0]["functionCall"]["args"]["cmd"],
+            json!("ls")
+        );
         assert_eq!(contents[2]["role"], json!("user"));
-        assert_eq!(contents[2]["parts"][0]["functionResponse"]["name"], json!("bash"));
-        assert_eq!(contents[2]["parts"][0]["functionResponse"]["response"]["result"], json!("a.py"));
-        assert_eq!(r["tools"][0]["functionDeclarations"][0]["name"], json!("bash"));
+        assert_eq!(
+            contents[2]["parts"][0]["functionResponse"]["name"],
+            json!("bash")
+        );
+        assert_eq!(
+            contents[2]["parts"][0]["functionResponse"]["response"]["result"],
+            json!("a.py")
+        );
+        assert_eq!(
+            r["tools"][0]["functionDeclarations"][0]["name"],
+            json!("bash")
+        );
         // заголовки: Bearer + свой User-Agent
         let h = p.headers();
-        assert!(h.iter().any(|(k, v)| k == "Authorization" && v == "Bearer tok"));
-        assert!(h.iter().any(|(k, v)| k == "User-Agent" && v.starts_with("sint-os/")));
+        assert!(h
+            .iter()
+            .any(|(k, v)| k == "Authorization" && v == "Bearer tok"));
+        assert!(h
+            .iter()
+            .any(|(k, v)| k == "User-Agent" && v.starts_with("sint-os/")));
         // url стриминга — colon-метод + alt=sse
-        assert!(p.url("streamGenerateContent", true).ends_with("v1internal:streamGenerateContent?alt=sse"));
+        assert!(p
+            .url("streamGenerateContent", true)
+            .ends_with("v1internal:streamGenerateContent?alt=sse"));
     }
 
     #[test]
@@ -470,7 +546,9 @@ mod tests {
     #[test]
     fn stream_acc_deltas_and_usage() {
         let mut acc = GeminiStreamAcc::default();
-        let d1 = acc.feed(r#"{"response":{"candidates":[{"content":{"parts":[{"text":"при"}]}}]}}"#).unwrap();
+        let d1 = acc
+            .feed(r#"{"response":{"candidates":[{"content":{"parts":[{"text":"при"}]}}]}}"#)
+            .unwrap();
         let _ = acc.feed(r#"{"response":{"candidates":[{"content":{"parts":[{"text":"вет"}]}}]}}"#);
         let _ = acc.feed(r#"{"response":{"candidates":[{"content":{"parts":[{"functionCall":{"name":"bash","args":{}}}]}}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":4}}}"#);
         assert_eq!(d1, "при");
@@ -482,7 +560,10 @@ mod tests {
 
     #[test]
     fn error_excerpt_detection() {
-        assert_eq!(error_excerpt(r#"{"error":{"message":"quota exceeded"}}"#).as_deref(), Some("quota exceeded"));
+        assert_eq!(
+            error_excerpt(r#"{"error":{"message":"quota exceeded"}}"#).as_deref(),
+            Some("quota exceeded")
+        );
         assert_eq!(error_excerpt("event: ping\ndata: {}"), None);
         assert_eq!(error_excerpt(""), None);
     }

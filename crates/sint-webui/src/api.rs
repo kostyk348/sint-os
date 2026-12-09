@@ -17,7 +17,9 @@ use serde_json::{json, Value};
 use crate::bots::{self, Bot};
 use sint_agent::{Agent, AgentConfig, AgentEvent, ProviderFactory};
 use sint_llm::{KeyStore, Provider};
-use sint_skills::{load_dir as skills_load, set_enabled as skill_set_enabled, Router as SkillsRouter};
+use sint_skills::{
+    load_dir as skills_load, set_enabled as skill_set_enabled, Router as SkillsRouter,
+};
 
 /// Конфигурация сервера.
 #[derive(Clone, Debug, Default)]
@@ -56,7 +58,8 @@ fn key_id(key: &str) -> String {
     h.to_string()[..12].to_string()
 }
 
-pub const PLAN_LIMITS: &[(&str, u64)] = &[("free", 50_000), ("pro", 1_000_000), ("team", 10_000_000)];
+pub const PLAN_LIMITS: &[(&str, u64)] =
+    &[("free", 50_000), ("pro", 1_000_000), ("team", 10_000_000)];
 
 pub fn plan_limit(plan: &str) -> u64 {
     PLAN_LIMITS
@@ -108,10 +111,15 @@ impl ApiKeys {
             let plan = k["plan"].as_str().unwrap_or("free").to_string();
             let key = k["key"].as_str().unwrap_or_default().to_string();
             out.keys.push(ApiKey {
-                id: k["id"].as_str().map(str::to_string).unwrap_or_else(|| key_id(&key)),
+                id: k["id"]
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| key_id(&key)),
                 key,
                 plan: plan.clone(),
-                tokens_limit: k["tokens_limit"].as_u64().unwrap_or_else(|| plan_limit(&plan)),
+                tokens_limit: k["tokens_limit"]
+                    .as_u64()
+                    .unwrap_or_else(|| plan_limit(&plan)),
                 tokens_used: k["tokens_used"].as_u64().unwrap_or(0),
             });
         }
@@ -131,7 +139,13 @@ impl ApiKeys {
 
     pub fn create(path: &Path, plan: &str) -> Result<ApiKey, String> {
         let mut ks = Self::load(path);
-        let mut raw = format!("sk-sint-{:x}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64);
+        let mut raw = format!(
+            "sk-sint-{:x}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos() as u64
+        );
         raw.truncate(38);
         let k = ApiKey {
             id: key_id(&raw),
@@ -157,7 +171,11 @@ pub struct Ledger;
 impl Ledger {
     pub fn append(dir: &Path, entry: &Value) {
         let path = dir.join("usage.jsonl");
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
             let _ = writeln!(f, "{entry}");
         }
     }
@@ -168,7 +186,9 @@ impl Ledger {
         let mut per: std::collections::BTreeMap<String, (u64, u64)> = Default::default();
         if let Ok(text) = std::fs::read_to_string(&path) {
             for line in text.lines() {
-                let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+                let Ok(v) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
                 let key = v["key"].as_str().unwrap_or("anonymous").to_string();
                 let e = per.entry(key).or_default();
                 e.0 += 1;
@@ -199,14 +219,20 @@ pub fn default_workspace_dir() -> PathBuf {
 /// если ни одного бэкенда нет (ключи/подключения пусты) — детерминированный
 /// mock, чтобы рабочий стол был полезен сразу, а реальную модель подключали
 /// в GUI «Подключения»/«Настройки». Есть хоть один бэкенд — None (авто-выбор).
-pub fn first_run_provider(workspace: &Path, explicit: Option<String>, mock: bool) -> Option<String> {
+pub fn first_run_provider(
+    workspace: &Path,
+    explicit: Option<String>,
+    mock: bool,
+) -> Option<String> {
     if mock {
         return Some("mock://demo".into());
     }
     if let Some(spec) = explicit {
         return Some(spec);
     }
-    let ks = KeyStore { path: Some(workspace.join(".sint").join("keys.env")) };
+    let ks = KeyStore {
+        path: Some(workspace.join(".sint").join("keys.env")),
+    };
     for k in [
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
@@ -227,13 +253,23 @@ static MODELS_CACHE: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<String, (u64, Vec<String>)>>,
 > = std::sync::OnceLock::new();
 
+/// Кеш usage-окон подписки (TTL 60с; Pi опрашивает раз в 2 мин).
+static USAGE_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, (u64, serde_json::Value)>>,
+> = std::sync::OnceLock::new();
+
 pub fn build_factory(ctx: &ServeCtx) -> Result<ProviderFactory, String> {
     build_factory_for(ctx, None)
 }
 
 /// Фабрика провайдера: спецификация бота переопределяет серверную.
-pub fn build_factory_for(ctx: &ServeCtx, bot_spec: Option<&str>) -> Result<ProviderFactory, String> {
-    let ks = KeyStore { path: ctx.keystore.clone() };
+pub fn build_factory_for(
+    ctx: &ServeCtx,
+    bot_spec: Option<&str>,
+) -> Result<ProviderFactory, String> {
+    let ks = KeyStore {
+        path: ctx.keystore.clone(),
+    };
     // Override из GUI (.sint/provider.txt) приоритетнее серверной спеки.
     let gui_override: Option<String> = ctx.workspace.as_ref().and_then(|ws| {
         std::fs::read_to_string(ws.join(".sint").join("provider.txt"))
@@ -261,9 +297,11 @@ pub fn build_factory_for(ctx: &ServeCtx, bot_spec: Option<&str>) -> Result<Provi
         } else if ks.get("GEMINI_API_KEY").is_some() {
             "gemini://gemini-2.5-pro".to_string()
         } else {
-            return Err("нет провайдера: подключите подписку в окне «Подключения» GUI \
+            return Err(
+                "нет провайдера: подключите подписку в окне «Подключения» GUI \
                         или задайте модель и ключ в «Настройках»"
-                .into());
+                    .into(),
+            );
         }
     } else {
         "mock://demo".to_string()
@@ -274,7 +312,8 @@ pub fn build_factory_for(ctx: &ServeCtx, bot_spec: Option<&str>) -> Result<Provi
             return Err("codex://: нет CHATGPT_ACCESS_TOKEN — подключите учётку ChatGPT в окне «Подключения»".into());
         }
     } else {
-        sint_llm::provider_from_spec_keystore(&spec, &ks).map_err(|e| format!("провайдер «{spec}»: {e}"))?;
+        sint_llm::provider_from_spec_keystore(&spec, &ks)
+            .map_err(|e| format!("провайдер «{spec}»: {e}"))?;
     }
     Ok(Arc::new(move || {
         // Фабрика пересобирает провайдера по спеке на каждый запрос — ключи
@@ -307,7 +346,9 @@ fn codex_or_spec_provider(spec: &str, ks: &KeyStore) -> Box<dyn Provider> {
     }
     match sint_llm::provider_from_spec_keystore(spec, ks) {
         Ok(p) => p,
-        Err(_) => Box::new(sint_llm::MockProvider::script(sint_llm::MockProvider::demo())) as Box<dyn Provider>,
+        Err(_) => Box::new(sint_llm::MockProvider::script(
+            sint_llm::MockProvider::demo(),
+        )) as Box<dyn Provider>,
     }
 }
 
@@ -319,10 +360,16 @@ pub struct V1Response {
 }
 
 fn ok(v: Value) -> V1Response {
-    V1Response { status: 200, body: v.to_string().into_bytes() }
+    V1Response {
+        status: 200,
+        body: v.to_string().into_bytes(),
+    }
 }
 fn err(status: u16, msg: &str) -> V1Response {
-    V1Response { status, body: json!({"error": msg}).to_string().into_bytes() }
+    V1Response {
+        status,
+        body: json!({"error": msg}).to_string().into_bytes(),
+    }
 }
 
 /// Ответ подключения: метаданные + человекочитаемый срок действия.
@@ -362,9 +409,7 @@ pub fn handle<W: std::io::Write>(
     // Авторизация: если keys_file задан — только с валидным Bearer.
     let mut auth_key: Option<ApiKey> = None;
     if let Some(ks) = &keys {
-        let token = auth
-            .and_then(|a| a.strip_prefix("Bearer "))
-            .map(str::trim);
+        let token = auth.and_then(|a| a.strip_prefix("Bearer ")).map(str::trim);
         match token.and_then(|t| ks.verify(t)) {
             Some(k) => auth_key = Some(k),
             None => return Some(err(401, "нужен валидный Bearer-ключ: создайте его в GUI («⚙ Настройки → Ключи») или через sint login")),
@@ -400,7 +445,9 @@ pub fn handle<W: std::io::Write>(
             let sint = ws.join(".sint");
             // Ключи провайдера: пишем в .sint/keys.env (права 600, KeyStore).
             if let Some(map) = body["set_keys"].as_object() {
-                let ks = KeyStore { path: Some(sint.join("keys.env")) };
+                let ks = KeyStore {
+                    path: Some(sint.join("keys.env")),
+                };
                 for (name, v) in map {
                     let val = v.as_str().unwrap_or_default().trim().to_string();
                     if val.is_empty() {
@@ -411,7 +458,10 @@ pub fn handle<W: std::io::Write>(
                             .chars()
                             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
                     if !valid_name {
-                        return Some(err(400, "имя переменной ключа: ЗАГЛАВНЫЕ_БУКВЫ, цифры и «_»"));
+                        return Some(err(
+                            400,
+                            "имя переменной ключа: ЗАГЛАВНЫЕ_БУКВЫ, цифры и «_»",
+                        ));
                     }
                     if let Err(e) = ks.set(name, &val) {
                         return Some(err(500, &format!("запись {name} в keys.env: {e}")));
@@ -419,7 +469,11 @@ pub fn handle<W: std::io::Write>(
                 }
             }
             // Спека модели: пишем в .sint/provider.txt; пустая строка — убрать.
-            if body.as_object().map(|o| o.contains_key("spec")).unwrap_or(false) {
+            if body
+                .as_object()
+                .map(|o| o.contains_key("spec"))
+                .unwrap_or(false)
+            {
                 let spec = body["spec"].as_str().map(str::trim).unwrap_or_default();
                 let spec_path = sint.join("provider.txt");
                 if spec.is_empty() {
@@ -443,9 +497,14 @@ pub fn handle<W: std::io::Write>(
         ("GET", "/models") => {
             let spec = query_param("spec").unwrap_or_default();
             if spec.is_empty() {
-                return Some(err(400, "нужен ?spec=… (openai|anthropic|claude|codex|gemini|google|zen|local|mock)"));
+                return Some(err(
+                    400,
+                    "нужен ?spec=… (openai|anthropic|claude|codex|gemini|google|zen|local|mock)",
+                ));
             }
-            let ks = KeyStore { path: ctx.keystore.clone() };
+            let ks = KeyStore {
+                path: ctx.keystore.clone(),
+            };
             let now = now();
             let cache = MODELS_CACHE.get_or_init(Default::default);
             let mut c = cache.lock().unwrap();
@@ -460,6 +519,60 @@ pub fn handle<W: std::io::Write>(
                     Some(ok(json!({"spec": spec, "models": models, "cached": false})))
                 }
                 Err(e) => Some(err(400, &format!("модели «{spec}»: {e}"))),
+            }
+        }
+
+        // ━━ usage подписки OpenCode Go: окна 5h/неделя/месяц (как в pi-subs-usage) ━━
+        ("GET", "/usage") => {
+            let service = query_param("service").unwrap_or_default();
+            if service != "opencode" {
+                return Some(err(
+                    400,
+                    "пока только service=opencode (окна Go: 5h/7d/month)",
+                ));
+            }
+            let ks = KeyStore {
+                path: ctx.keystore.clone(),
+            };
+            let Some(key) = ks
+                .get("OPENCODE_API_KEY")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            else {
+                return Some(err(
+                    400,
+                    "нет ключа OPENCODE_API_KEY — подключите OpenCode («⌨ Вставить токен» или импорт auth.json)",
+                ));
+            };
+            let now = now();
+            let cache = USAGE_CACHE.get_or_init(Default::default);
+            let mut c = cache.lock().unwrap();
+            if let Some((t, v)) = c.get("go") {
+                if now.saturating_sub(*t) < 60 {
+                    let mut v = v.clone();
+                    v["cached"] = json!(true);
+                    return Some(ok(v));
+                }
+            }
+            match sint_llm::zen::fetch_go_usage(&key, sint_llm::models::ZEN_BASE) {
+                Ok(u) => {
+                    let windows: Vec<Value> = u
+                        .windows
+                        .iter()
+                        .map(|w| {
+                            json!({
+                                "label": w.label,
+                                "percent": w.percent,
+                                "resets_at": w.resets_at,
+                                "resets_in_sec": w.resets_in_sec,
+                            })
+                        })
+                        .collect();
+                    let v = json!({"service": "opencode", "windows": windows, "cached": false, "fetched": now});
+                    c.insert("go".into(), (now, v.clone()));
+                    Some(ok(v))
+                }
+                Err(e) => Some(err(502, &format!("usage opencode: {e}"))),
             }
         }
 
@@ -517,13 +630,22 @@ pub fn handle<W: std::io::Write>(
             let b = Bot {
                 name: name.clone(),
                 system: body["system"].as_str().unwrap_or_default().to_string(),
-                provider: body["provider"].as_str().filter(|s| !s.is_empty()).map(str::to_string),
-                skills: body["skills"].as_array().map(|a| {
-                    a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()
-                }).unwrap_or_default(),
+                provider: body["provider"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+                skills: body["skills"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
                 max_turns: body["max_turns"].as_u64().unwrap_or(24).clamp(1, 96) as u32,
                 budget_tokens: body["budget_tokens"].as_u64().unwrap_or(0),
-                color: body["color"].as_str()
+                color: body["color"]
+                    .as_str()
                     .filter(|c| c.starts_with('#') && c.len() == 7)
                     .unwrap_or("#58a6ff")
                     .to_string(),
@@ -549,7 +671,10 @@ pub fn handle<W: std::io::Write>(
         // ━━ чат со стримингом ━━
         ("POST", "/chat") => {
             let Some(ws) = ctx.workspace.clone() else {
-                return Some(err(400, "чат выключен: запустите serve с --workspace и --provider"));
+                return Some(err(
+                    400,
+                    "чат выключен: запустите serve с --workspace и --provider",
+                ));
             };
             // Квота подписки.
             if let Some(k) = &auth_key {
@@ -579,10 +704,11 @@ pub fn handle<W: std::io::Write>(
             if body["bot"].as_str().filter(|n| !n.is_empty()).is_some() && bot.is_none() {
                 return Some(err(404, "бот не найден — создайте его в панели «Боты»"));
             }
-            let factory = match build_factory_for(ctx, bot.as_ref().and_then(|b| b.provider.as_deref())) {
-                Ok(f) => f,
-                Err(e) => return Some(err(400, &e)),
-            };
+            let factory =
+                match build_factory_for(ctx, bot.as_ref().and_then(|b| b.provider.as_deref())) {
+                    Ok(f) => f,
+                    Err(e) => return Some(err(400, &e)),
+                };
             let mut cfg = AgentConfig::new(ws);
             if let Some(b) = &bot {
                 if !b.system.trim().is_empty() {
@@ -602,7 +728,13 @@ pub fn handle<W: std::io::Write>(
             }
             let session_id = body["session"].as_str().map(str::to_string);
             let agent = match &session_id {
-                Some(id) => Agent::resume(cfg.clone(), factory, sint_agent::standard_registry(), None, id),
+                Some(id) => Agent::resume(
+                    cfg.clone(),
+                    factory,
+                    sint_agent::standard_registry(),
+                    None,
+                    id,
+                ),
                 None => Agent::new(cfg.clone(), factory, sint_agent::standard_registry(), None),
             };
             let mut agent = match agent {
@@ -626,7 +758,10 @@ pub fn handle<W: std::io::Write>(
                     AgentEvent::ToolResult { name, ok, output } => {
                         json!({"t": "tool_result", "name": name, "ok": ok, "output": output})
                     }
-                    AgentEvent::SkillMatched { name, injected_tokens } => {
+                    AgentEvent::SkillMatched {
+                        name,
+                        injected_tokens,
+                    } => {
                         json!({"t": "skill", "name": name, "injected_tokens": injected_tokens})
                     }
                     AgentEvent::ApprovalRequested { name, arguments } => {
@@ -647,17 +782,21 @@ pub fn handle<W: std::io::Write>(
                         &ctx.sessions.parent().unwrap_or(Path::new(".")),
                         &json!({"ts": now(), "key": auth_key.as_ref().map(|k| mask(&k.key)).unwrap_or_else(|| "local".into()), "endpoint": "chat", "tokens": delta, "ok": o.done}),
                     );
-                    let budget_hit = bot.as_ref().map_or(false, |b| {
-                        b.budget_tokens > 0 && o.tokens > b.budget_tokens
-                    });
-                    let _ = writeln!(stream, "{}", json!({
-                        "t": "final", "done": o.done, "session": o.session_id,
-                        "turns": o.turns, "tokens": o.tokens, "skill": o.skill,
-                        "bot": bot.as_ref().map(|b| b.name.clone()),
-                        "budget_hit": budget_hit,
-                        "final": o.final_text,
-                        "oracle": o.oracle.as_ref().map(|x| json!({"pass": x.pass})),
-                    }));
+                    let budget_hit = bot
+                        .as_ref()
+                        .map_or(false, |b| b.budget_tokens > 0 && o.tokens > b.budget_tokens);
+                    let _ = writeln!(
+                        stream,
+                        "{}",
+                        json!({
+                            "t": "final", "done": o.done, "session": o.session_id,
+                            "turns": o.turns, "tokens": o.tokens, "skill": o.skill,
+                            "bot": bot.as_ref().map(|b| b.name.clone()),
+                            "budget_hit": budget_hit,
+                            "final": o.final_text,
+                            "oracle": o.oracle.as_ref().map(|x| json!({"pass": x.pass})),
+                        })
+                    );
                     let _ = stream.flush();
                     None // ответ полностью ушел в стрим
                 }
@@ -670,7 +809,9 @@ pub fn handle<W: std::io::Write>(
         }
 
         // ━━ сессии ━━
-        ("GET", "/sessions") => Some(ok(json!({"sessions": sint_agent::list_sessions(&ctx.sessions)}))),
+        ("GET", "/sessions") => Some(ok(
+            json!({"sessions": sint_agent::list_sessions(&ctx.sessions)}),
+        )),
         ("GET", "/sessions/get") => {
             let id = query_param("id").unwrap_or_default();
             match sint_agent::read_session(&ctx.sessions, &id) {
@@ -780,7 +921,9 @@ pub fn handle<W: std::io::Write>(
         }
 
         // ━━ расход ━━
-        ("GET", "/usage") => Some(ok(Ledger::summary(&ctx.sessions.parent().unwrap_or(Path::new("."))))),
+        ("GET", "/usage") => Some(ok(Ledger::summary(
+            &ctx.sessions.parent().unwrap_or(Path::new(".")),
+        ))),
         ("GET", "/keys") => {
             let Some(kf) = keys_file_effective(ctx) else {
                 return Some(err(
@@ -935,7 +1078,9 @@ fn provider_status(ctx: &ServeCtx) -> Value {
         .workspace
         .as_ref()
         .map(|ws| ws.join(".sint").join("keys.env"));
-    let ks = keystore.as_ref().map(|p| KeyStore { path: Some(p.clone()) });
+    let ks = keystore.as_ref().map(|p| KeyStore {
+        path: Some(p.clone()),
+    });
     let has = |name: &str| ks.as_ref().map(|k| k.get(name).is_some()).unwrap_or(false);
     let override_spec: Option<String> = ctx.workspace.as_ref().and_then(|ws| {
         std::fs::read_to_string(ws.join(".sint").join("provider.txt"))
@@ -979,7 +1124,10 @@ fn provider_status(ctx: &ServeCtx) -> Value {
 }
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 fn skills_dir(ctx: &ServeCtx) -> PathBuf {
@@ -991,9 +1139,7 @@ fn skills_dir(ctx: &ServeCtx) -> PathBuf {
 
 impl ServeCtx {
     fn sxp_dir_of(&self) -> Option<PathBuf> {
-        self.workspace
-            .as_ref()
-            .map(|w| w.join(".sint").join("sxp"))
+        self.workspace.as_ref().map(|w| w.join(".sint").join("sxp"))
     }
 }
 
@@ -1007,10 +1153,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(".sint")).unwrap();
         // пусто → mock: первый запуск desktop живой
-        assert_eq!(first_run_provider(&dir, None, false).as_deref(), Some("mock://demo"));
+        assert_eq!(
+            first_run_provider(&dir, None, false).as_deref(),
+            Some("mock://demo")
+        );
         // явный --provider приоритетен
         assert_eq!(
-            first_run_provider(&dir, Some("anthropic://claude-sonnet-4-5".into()), false).as_deref(),
+            first_run_provider(&dir, Some("anthropic://claude-sonnet-4-5".into()), false)
+                .as_deref(),
             Some("anthropic://claude-sonnet-4-5")
         );
         // --mock побеждает всё
@@ -1019,7 +1169,9 @@ mod tests {
             Some("mock://demo")
         );
         // есть хоть один бэкенд → None: авто-выбор серверной фабрики
-        let ks = KeyStore { path: Some(dir.join(".sint").join("keys.env")) };
+        let ks = KeyStore {
+            path: Some(dir.join(".sint").join("keys.env")),
+        };
         ks.set("CLAUDE_OAUTH_TOKEN", "sk-ant-oat01-t").unwrap();
         assert_eq!(first_run_provider(&dir, None, false), None);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1028,7 +1180,11 @@ mod tests {
     #[test]
     fn default_workspace_dir_under_home() {
         let d = default_workspace_dir();
-        assert!(d.ends_with(".sint-os/workspace"), "дефолт в домашнем каталоге: {}", d.display());
+        assert!(
+            d.ends_with(".sint-os/workspace"),
+            "дефолт в домашнем каталоге: {}",
+            d.display()
+        );
     }
 
     use serde_json::json;
@@ -1051,10 +1207,17 @@ mod tests {
         call_auth(ctx, method, path, body, None)
     }
 
-    fn call_auth(ctx: &ServeCtx, method: &str, path: &str, body: Value, key: Option<&str>) -> (u16, Value) {
+    fn call_auth(
+        ctx: &ServeCtx,
+        method: &str,
+        path: &str,
+        body: Value,
+        key: Option<&str>,
+    ) -> (u16, Value) {
         let mut sink = Vec::new();
         let mut fake_stream = FakeStream(&mut sink);
-        let r = handle(ctx, method, path, &body, key, &mut fake_stream).expect("без чата — всегда Some");
+        let r = handle(ctx, method, path, &body, key, &mut fake_stream)
+            .expect("без чата — всегда Some");
         let v = serde_json::from_slice(&r.body).unwrap_or(json!({}));
         (r.status, v)
     }
@@ -1100,21 +1263,42 @@ mod tests {
         assert_eq!(v["auth"], json!(true));
         assert_eq!(v["source"], json!("auto"));
         assert_eq!(v["keys"].as_array().unwrap().len(), 1);
-        assert!(v["keys"][0]["key"].as_str().unwrap().contains('…'), "ключ маскируется");
+        assert!(
+            v["keys"][0]["key"].as_str().unwrap().contains('…'),
+            "ключ маскируется"
+        );
         let kid = v["keys"][0]["id"].as_str().unwrap().to_string();
         assert_eq!(kid.len(), 12, "стабильный id из blake3");
         assert!(!kid.starts_with("sk-sin"), "id — не ключ");
         // смена плана: лимит пересчитан, расход 0
         // GUI управляет по id (маску шлать нельзя — она не идентифицирует)
-        let (st, v) = call_auth(&ctx, "POST", "/keys/plan", json!({"key": kid, "plan": "team"}), Some(&bearer));
+        let (st, v) = call_auth(
+            &ctx,
+            "POST",
+            "/keys/plan",
+            json!({"key": kid, "plan": "team"}),
+            Some(&bearer),
+        );
         assert_eq!(st, 200, "{v}");
         assert_eq!(v["tokens_limit"], 10_000_000);
         // полный ключ тоже принимается (CLI-совместимость)
-        let (st, v) = call_auth(&ctx, "POST", "/keys/plan", json!({"key": full, "plan": "free"}), Some(&bearer));
+        let (st, v) = call_auth(
+            &ctx,
+            "POST",
+            "/keys/plan",
+            json!({"key": full, "plan": "free"}),
+            Some(&bearer),
+        );
         assert_eq!(st, 200, "{v}");
         assert_eq!(v["tokens_limit"], 50_000);
         // отозвать по id (под своим же Bearer)
-        let (st, v) = call_auth(&ctx, "DELETE", &format!("/keys?key={kid}"), json!({}), Some(&bearer));
+        let (st, v) = call_auth(
+            &ctx,
+            "DELETE",
+            &format!("/keys?key={kid}"),
+            json!({}),
+            Some(&bearer),
+        );
         assert_eq!(st, 200, "{v}");
         // файл пуст → сервер вернулся в локальный режим, а не заперся навсегда
         let (st, v) = call(&ctx, "GET", "/keys", json!({}));
@@ -1164,10 +1348,20 @@ mod tests {
         let text = std::fs::read_to_string(ws.join(".sint/keys.env")).unwrap();
         assert!(text.contains("OPENAI_API_KEY=sk-test-123"));
         // плохое имя переменной — 400
-        let (st, _) = call(&ctx, "POST", "/provider", json!({"set_keys": {"bad-name": "x"}}));
+        let (st, _) = call(
+            &ctx,
+            "POST",
+            "/provider",
+            json!({"set_keys": {"bad-name": "x"}}),
+        );
         assert_eq!(st, 400);
         // спека-override: валидная и невалидная
-        let (st, v) = call(&ctx, "POST", "/provider", json!({"spec": "anthropic://claude-sonnet-4-5"}));
+        let (st, v) = call(
+            &ctx,
+            "POST",
+            "/provider",
+            json!({"spec": "anthropic://claude-sonnet-4-5"}),
+        );
         assert_eq!(st, 200);
         assert_eq!(v["effective"], json!("anthropic://claude-sonnet-4-5"));
         assert!(ws.join(".sint/provider.txt").exists());
@@ -1184,6 +1378,24 @@ mod tests {
     }
 
     #[test]
+    fn usage_requires_opencode_key() {
+        let ws = tmp_ws();
+        let ctx = ServeCtx {
+            sessions: ws.join(".sint").join("sessions"),
+            workspace: Some(ws.clone()),
+            ..Default::default()
+        };
+        // нет ключа — понятная 400 (не silent-mock)
+        let (st, v) = call(&ctx, "GET", "/usage?service=opencode", json!({}));
+        assert_eq!(st, 400);
+        assert!(v["error"].as_str().unwrap().contains("OPENCODE_API_KEY"));
+        // другой сервис пока не поддерживается
+        let (st, _) = call(&ctx, "GET", "/usage?service=google", json!({}));
+        assert_eq!(st, 400);
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
     fn bots_create_edit_delete_via_api() {
         let ws = tmp_ws();
         let ctx = ServeCtx {
@@ -1191,13 +1403,23 @@ mod tests {
             workspace: Some(ws.clone()),
             ..Default::default()
         };
-        let (st, v) = call(&ctx, "POST", "/bots", json!({
-            "name": "Писарь", "system": "Пиши кратко.", "max_turns": 8, "color": "#bc8cff",
-        }));
+        let (st, v) = call(
+            &ctx,
+            "POST",
+            "/bots",
+            json!({
+                "name": "Писарь", "system": "Пиши кратко.", "max_turns": 8, "color": "#bc8cff",
+            }),
+        );
         assert_eq!(st, 200, "{v}");
         assert_eq!(v["bot"]["name"], json!("Писарь"));
         // апсерт по имени обновляет
-        let (st, v) = call(&ctx, "POST", "/bots", json!({"name": "Писарь", "max_turns": 16}));
+        let (st, v) = call(
+            &ctx,
+            "POST",
+            "/bots",
+            json!({"name": "Писарь", "max_turns": 16}),
+        );
         assert_eq!(st, 200);
         assert_eq!(v["bot"]["max_turns"], json!(16));
         let bots = bots::load(&ws);
@@ -1206,9 +1428,19 @@ mod tests {
         let (st, _) = call(&ctx, "POST", "/bots", json!({"name": "  "}));
         assert_eq!(st, 400);
         // удалить через query
-        let (st, _) = call(&ctx, "DELETE", "/bots?name=%D0%9F%D0%B8%D1%81%D0%B0%D1%80%D1%8C", json!({}));
+        let (st, _) = call(
+            &ctx,
+            "DELETE",
+            "/bots?name=%D0%9F%D0%B8%D1%81%D0%B0%D1%80%D1%8C",
+            json!({}),
+        );
         assert_eq!(st, 200);
-        let (st, _) = call(&ctx, "DELETE", "/bots?name=%D0%9F%D0%B8%D1%81%D0%B0%D1%80%D1%8C", json!({}));
+        let (st, _) = call(
+            &ctx,
+            "DELETE",
+            "/bots?name=%D0%9F%D0%B8%D1%81%D0%B0%D1%80%D1%8C",
+            json!({}),
+        );
         assert_eq!(st, 404, "повторное удаление — не найден");
         let _ = std::fs::remove_dir_all(&ws);
     }
@@ -1227,7 +1459,10 @@ mod tests {
         let (_, v) = call(&ctx, "POST", "/bots", json!({"name": "x"}));
         assert_eq!(v["ok"], json!(true));
         // без workspace — гейт
-        let bare = ServeCtx { sessions: ws.join("s"), ..Default::default() };
+        let bare = ServeCtx {
+            sessions: ws.join("s"),
+            ..Default::default()
+        };
         let (_, v) = call(&bare, "GET", "/status", json!({}));
         assert_eq!(v["features"]["bots"], json!(false));
         let (st, v) = call(&bare, "POST", "/bots", json!({"name": "x"}));

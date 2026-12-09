@@ -86,19 +86,25 @@ impl Value {
     fn num(&self) -> Result<f64, BrevError> {
         match self {
             Value::Num(n) => Ok(*n),
-            other => Err(BrevError::etype(format!("ожидалось число, получено {other}"))),
+            other => Err(BrevError::etype(format!(
+                "ожидалось число, получено {other}"
+            ))),
         }
     }
     fn str_val(&self) -> Result<&str, BrevError> {
         match self {
             Value::Str(s) => Ok(s),
-            other => Err(BrevError::etype(format!("ожидалась строка, получено {other}"))),
+            other => Err(BrevError::etype(format!(
+                "ожидалась строка, получено {other}"
+            ))),
         }
     }
     fn list(&self) -> Result<&Vec<Value>, BrevError> {
         match self {
             Value::List(vs) => Ok(vs),
-            other => Err(BrevError::etype(format!("ожидался список, получено {other}"))),
+            other => Err(BrevError::etype(format!(
+                "ожидался список, получено {other}"
+            ))),
         }
     }
 }
@@ -131,7 +137,15 @@ impl Machine {
                 caps.extend(cs.iter().cloned());
             }
         }
-        Ok(Machine { items, caps, fuel, max_depth, depth: 0, effects, globals: Vec::new() })
+        Ok(Machine {
+            items,
+            caps,
+            fuel,
+            max_depth,
+            depth: 0,
+            effects,
+            globals: Vec::new(),
+        })
     }
 
     /// Выполнить программу; возвращает значения голых выражений top-level.
@@ -171,9 +185,11 @@ impl Machine {
 
     fn macro_for(&self, name: &str) -> Option<(Vec<String>, Data)> {
         self.items.iter().find_map(|it| match it {
-            Item::Macro { name: n, params, template } if n == name => {
-                Some((params.clone(), template.clone()))
-            }
+            Item::Macro {
+                name: n,
+                params,
+                template,
+            } if n == name => Some((params.clone(), template.clone())),
             _ => None,
         })
     }
@@ -227,10 +243,14 @@ impl Machine {
                     return Ok(Value::Builtin(name.clone()));
                 }
                 // пользовательская клауза как значение: map(sq), filter(even?)
-                if let Some(item) = self.items.iter().find(|it| matches!(it,
-                    Item::Clause { name: n, rest: None, .. } if n == name))
-                {
-                    if let Item::Clause { params, rest, body, .. } = item {
+                if let Some(item) = self.items.iter().find(|it| {
+                    matches!(it,
+                    Item::Clause { name: n, rest: None, .. } if n == name)
+                }) {
+                    if let Item::Clause {
+                        params, rest, body, ..
+                    } = item
+                    {
                         return Ok(Value::Closure {
                             params: params.clone(),
                             rest: rest.clone(),
@@ -272,7 +292,9 @@ impl Machine {
                 let v = self.eval(e.as_ref(), env)?;
                 self.call_builtin("sub", &[Value::Num(0.0), v])
             }
-            Expr::Un(_, _) => Err(BrevError::etype("унарный оператор поддержан только для «-»")),
+            Expr::Un(_, _) => Err(BrevError::etype(
+                "унарный оператор поддержан только для «-»",
+            )),
             Expr::Get(rec, field) => {
                 let rv = self.eval(rec, env)?;
                 self.call_builtin("get", &[Value::Kw(field.clone()), rv])
@@ -356,7 +378,9 @@ impl Machine {
         let mut vals = Vec::with_capacity(args.len());
         for a in args {
             if a.has_hole() {
-                return Err(BrevError::parse("«_» допустим только в аргументах стадии пайпа"));
+                return Err(BrevError::parse(
+                    "«_» допустим только в аргументах стадии пайпа",
+                ));
             }
             vals.push(self.eval(a, env)?);
         }
@@ -369,7 +393,9 @@ impl Machine {
             return self.eval(&Expr::Var(name.to_string()), &mut Vec::new());
         }
         if name == "attempt" || name == "try" {
-            return Err(BrevError::etype("try/attempt: аргумент — форма, не значение"));
+            return Err(BrevError::etype(
+                "try/attempt: аргумент — форма, не значение",
+            ));
         }
         self.dispatch(name, vals)
     }
@@ -391,7 +417,10 @@ impl Machine {
                 self.depth -= 1;
                 return Err(BrevError::new(
                     ErrorCode::EDepth,
-                    format!("вызов {name}: глубина рекурсии превысила max_depth={}", self.max_depth),
+                    format!(
+                        "вызов {name}: глубина рекурсии превысила max_depth={}",
+                        self.max_depth
+                    ),
                 ));
             }
         }
@@ -414,7 +443,16 @@ impl Machine {
         let clauses = self.clauses_for(name, vals.len());
         if !clauses.is_empty() {
             for c in &clauses {
-                let Item::Clause { params, rest, body, guard, .. } = c else { continue };
+                let Item::Clause {
+                    params,
+                    rest,
+                    body,
+                    guard,
+                    ..
+                } = c
+                else {
+                    continue;
+                };
                 let mut frame: Vec<(String, Value)> = Vec::with_capacity(vals.len());
                 for (p, v) in params.iter().zip(vals.iter()) {
                     frame.push((p.clone(), v.clone()));
@@ -448,7 +486,11 @@ impl Machine {
                 )));
             }
             return Ok(Value::Dict(
-                fields.into_iter().zip(vals).map(|(f, v)| (Value::Kw(f), v)).collect(),
+                fields
+                    .into_iter()
+                    .zip(vals)
+                    .map(|(f, v)| (Value::Kw(f), v))
+                    .collect(),
             ));
         }
         self.call_builtin(name, &vals)
@@ -462,12 +504,17 @@ impl Machine {
     ) -> Result<Value, BrevError> {
         let arity = builtin_arity(name).unwrap_or(1) as usize;
         if args.len() != arity {
-            return Err(BrevError::arity(format!("{name}: ожидается {arity} аргументов")));
+            return Err(BrevError::arity(format!(
+                "{name}: ожидается {arity} аргументов"
+            )));
         }
         let attempt_result = match self.eval(&args[0], env) {
-            Ok(Value::Closure { params: p, rest: r, body: b, env: e }) if p.is_empty() && r.is_none() => {
-                self.eval(&b, &mut e.clone())
-            }
+            Ok(Value::Closure {
+                params: p,
+                rest: r,
+                body: b,
+                env: e,
+            }) if p.is_empty() && r.is_none() => self.eval(&b, &mut e.clone()),
             Ok(v) => Ok(v),
             Err(e) => Err(e),
         };
@@ -574,7 +621,9 @@ impl Machine {
                     .unwrap_or(Value::Nil)),
                 Value::List(vs) => {
                     let i = vals[0].num()? as usize;
-                    vs.get(i).cloned().ok_or_else(|| BrevError::runtime("индекс вне списка"))
+                    vs.get(i)
+                        .cloned()
+                        .ok_or_else(|| BrevError::runtime("индекс вне списка"))
                 }
                 other => Err(BrevError::etype(format!("get: не коллекция — {other}"))),
             },
@@ -596,7 +645,11 @@ impl Machine {
             },
             "del" => match &vals[1] {
                 Value::Dict(pairs) => Ok(Value::Dict(
-                    pairs.iter().filter(|(pk, _)| pk != &vals[0]).cloned().collect(),
+                    pairs
+                        .iter()
+                        .filter(|(pk, _)| pk != &vals[0])
+                        .cloned()
+                        .collect(),
                 )),
                 _ => Err(BrevError::etype("del: ожидается словарь")),
             },
@@ -614,9 +667,15 @@ impl Machine {
             },
             "dict" => {
                 if vals.len() % 2 != 0 {
-                    return Err(BrevError::arity("dict: чётное число аргументов (ключ значение …)"));
+                    return Err(BrevError::arity(
+                        "dict: чётное число аргументов (ключ значение …)",
+                    ));
                 }
-                Ok(Value::Dict(vals.chunks(2).map(|p| (p[0].clone(), p[1].clone())).collect()))
+                Ok(Value::Dict(
+                    vals.chunks(2)
+                        .map(|p| (p[0].clone(), p[1].clone()))
+                        .collect(),
+                ))
             }
             "range" => {
                 let a = vals[0].num()? as i64;
@@ -654,7 +713,11 @@ impl Machine {
             "first" => Ok(vals[0].list()?.first().cloned().unwrap_or(Value::Nil)),
             "restf" => {
                 let vs = vals[0].list()?;
-                Ok(Value::List(if vs.len() <= 1 { vec![] } else { vs[1..].to_vec() }))
+                Ok(Value::List(if vs.len() <= 1 {
+                    vec![]
+                } else {
+                    vs[1..].to_vec()
+                }))
             }
             "cons" => {
                 let mut out = vec![vals[0].clone()];
@@ -720,7 +783,11 @@ impl Machine {
                 Ok(Value::Str(parts.join(sep)))
             }
             "chars" => Ok(Value::List(
-                vals[0].str_val()?.chars().map(|c| Value::Str(c.to_string())).collect(),
+                vals[0]
+                    .str_val()?
+                    .chars()
+                    .map(|c| Value::Str(c.to_string()))
+                    .collect(),
             )),
             "read" => {
                 let path = vals[0].str_val()?;
@@ -743,9 +810,15 @@ impl Machine {
                 };
                 r.map_err(|e| BrevError::new(ErrorCode::EIo, format!("{name} {path}: {e}")))?;
                 let _ = self.effects.send(if name == "write" {
-                    Effect::Write { path: path.into(), content }
+                    Effect::Write {
+                        path: path.into(),
+                        content,
+                    }
                 } else {
-                    Effect::Append { path: path.into(), content }
+                    Effect::Append {
+                        path: path.into(),
+                        content,
+                    }
                 });
                 Ok(Value::Nil)
             }
@@ -786,7 +859,12 @@ impl Machine {
                     .unwrap_or_default(),
             )),
             "basename" => Ok(Value::Str(
-                vals[0].str_val()?.rsplit('/').next().unwrap_or_default().to_string(),
+                vals[0]
+                    .str_val()?
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_string(),
             )),
             "json_parse" => serde_json::from_str::<serde_json::Value>(vals[0].str_val()?)
                 .map(|v| json_to_value(&v))
@@ -825,7 +903,12 @@ impl Machine {
     fn apply(&mut self, f: &Value, args: Vec<Value>) -> Result<Value, BrevError> {
         match f {
             Value::Builtin(n) => self.call_builtin(n, &args),
-            Value::Closure { params, rest, body, env: closure_env } => {
+            Value::Closure {
+                params,
+                rest,
+                body,
+                env: closure_env,
+            } => {
                 if args.len() < params.len() {
                     return Err(BrevError::arity(format!(
                         "функция: ожидается ≥{} аргументов, получено {}",
@@ -857,7 +940,9 @@ fn display_plain(v: &Value) -> String {
 fn callable(v: &Value) -> Result<Value, BrevError> {
     match v {
         Value::Builtin(_) | Value::Closure { .. } => Ok(v.clone()),
-        other => Err(BrevError::etype(format!("ожидается функция, получено {other}"))),
+        other => Err(BrevError::etype(format!(
+            "ожидается функция, получено {other}"
+        ))),
     }
 }
 
@@ -870,9 +955,9 @@ fn num_un(vals: &[Value], f: impl Fn(f64) -> f64) -> Result<Value, BrevError> {
 fn num_cmp(vals: &[Value], ok: impl Fn(std::cmp::Ordering) -> bool) -> Result<Value, BrevError> {
     let a = vals[0].num()?;
     let b = vals[1].num()?;
-    Ok(Value::Bool(ok(
-        a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal),
-    )))
+    Ok(Value::Bool(ok(a
+        .partial_cmp(&b)
+        .unwrap_or(std::cmp::Ordering::Equal))))
 }
 
 // ━━━━━━━━━━ data ↔ value / expr (цитаты, макросы) ━━━━━━━━━━
@@ -954,9 +1039,15 @@ pub fn expr_to_data(e: &Expr) -> Data {
             items.extend(stages.iter().map(expr_to_data));
             Data::List(items)
         }
-        Expr::Lambda { params, rest: _, body } => {
+        Expr::Lambda {
+            params,
+            rest: _,
+            body,
+        } => {
             let mut items = vec![Data::Sym("\\".into())];
-            items.push(Data::List(params.iter().map(|p| Data::Sym(p.clone())).collect()));
+            items.push(Data::List(
+                params.iter().map(|p| Data::Sym(p.clone())).collect(),
+            ));
             items.push(expr_to_data(body));
             Data::List(items)
         }
@@ -1000,7 +1091,10 @@ pub fn data_to_expr(d: &Data) -> Result<Expr, BrevError> {
                 }
             }
             // пайп в шаблоне: (base | stage…) — стадии через Sym("|")
-            if let Some(pos) = items.iter().position(|i| matches!(i, Data::Op(o) if o == "|")) {
+            if let Some(pos) = items
+                .iter()
+                .position(|i| matches!(i, Data::Op(o) if o == "|"))
+            {
                 let base = data_to_expr(&Data::List(items[..pos].to_vec()))?;
                 let mut stages = Vec::new();
                 for seg in items[pos + 1..].split(|i| matches!(i, Data::Op(o) if o == "|")) {
@@ -1029,7 +1123,10 @@ pub fn data_to_expr(d: &Data) -> Result<Expr, BrevError> {
                     ));
                 }
             }
-            let args = items[1..].iter().map(data_to_expr).collect::<Result<Vec<_>, _>>()?;
+            let args = items[1..]
+                .iter()
+                .map(data_to_expr)
+                .collect::<Result<Vec<_>, _>>()?;
             Ok(Expr::Call(head, args))
         }
     }
@@ -1045,7 +1142,9 @@ pub fn json_to_value(v: &serde_json::Value) -> Value {
         serde_json::Value::String(s) => Value::Str(s.clone()),
         serde_json::Value::Array(xs) => Value::List(xs.iter().map(json_to_value).collect()),
         serde_json::Value::Object(m) => Value::Dict(
-            m.iter().map(|(k, v)| (Value::Kw(k.clone()), json_to_value(v))).collect(),
+            m.iter()
+                .map(|(k, v)| (Value::Kw(k.clone()), json_to_value(v)))
+                .collect(),
         ),
     }
 }

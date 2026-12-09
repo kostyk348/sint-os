@@ -264,9 +264,7 @@ impl Brev {
 
 /// Значение пары `(key value)` внутри списка: `(goal "...")` → значение.
 pub fn key<'a>(l: &'a [Brev], k: &str) -> Option<&'a Brev> {
-    l.windows(2)
-        .find(|w| w[0].atom() == Some(k))
-        .map(|w| &w[1])
+    l.windows(2).find(|w| w[0].atom() == Some(k)).map(|w| &w[1])
 }
 
 /// Строковое значение пары `(key "...")` (Str или Atom).
@@ -304,12 +302,10 @@ pub fn section<'a>(l: &'a [Brev], k: &str) -> Option<&'a [Brev]> {
 
 /// Строковое значение вложенной секции `(k "…")`.
 pub fn section_str(l: &[Brev], k: &str) -> Option<String> {
-    section(l, k)
-        .and_then(|s| s.get(1))
-        .and_then(|v| match v {
-            Brev::Str(s) | Brev::Atom(s) => Some(s.clone()),
-            _ => None,
-        })
+    section(l, k).and_then(|s| s.get(1)).and_then(|v| match v {
+        Brev::Str(s) | Brev::Atom(s) => Some(s.clone()),
+        _ => None,
+    })
 }
 
 /// Числовое значение вложенной секции `(k n)`.

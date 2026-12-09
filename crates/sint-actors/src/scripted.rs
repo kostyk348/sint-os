@@ -96,8 +96,7 @@ impl Worker for ScriptedMutator {
             escape(&req.contract.artifact.path),
             escape(body)
         );
-        let items = sint_brev::parse(&src)
-            .map_err(|e| ActorError::Syntax(format!("{e}")))?;
+        let items = sint_brev::parse(&src).map_err(|e| ActorError::Syntax(format!("{e}")))?;
         let nodes = sint_brev::patch::parse_nodes(&items)
             .map_err(|e| ActorError::Syntax(format!("{e}")))?;
         Ok(ActorOutput::Nodes(nodes))
@@ -134,7 +133,11 @@ mod tests {
         .unwrap()
     }
 
-    fn req<'a>(c: &'a sint_contracts::Contract, ctx: &'a str, hist: &'a [HistoryItem]) -> GenRequest<'a> {
+    fn req<'a>(
+        c: &'a sint_contracts::Contract,
+        ctx: &'a str,
+        hist: &'a [HistoryItem],
+    ) -> GenRequest<'a> {
         GenRequest {
             role: Role::Mutator,
             contract: c,
@@ -212,10 +215,7 @@ mod tests {
             history: &hist,
             beam: 1,
         };
-        assert!(matches!(
-            w.act(&r),
-            Err(ActorError::Refused(_))
-        ));
+        assert!(matches!(w.act(&r), Err(ActorError::Refused(_))));
     }
 
     #[test]

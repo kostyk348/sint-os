@@ -36,8 +36,12 @@ impl LlmConfig {
 pub fn system_prompt(role: Role) -> String {
     let mission = match role {
         Role::Mutator => "Ты Мутатор: генерируешь кандидат-изменение артефакта.",
-        Role::Adversary => "Ты Адверсарий: ищешь контрпримеры, граничные случаи и нарушения инвариантов.",
-        Role::Refiner => "Ты Рефайнер: улучшаешь метрики (скорость/память/компактность) без потери корректности.",
+        Role::Adversary => {
+            "Ты Адверсарий: ищешь контрпримеры, граничные случаи и нарушения инвариантов."
+        }
+        Role::Refiner => {
+            "Ты Рефайнер: улучшаешь метрики (скорость/память/компактность) без потери корректности."
+        }
         Role::Architect => "Ты Архитектор: формализуешь задачу в контракт.",
         Role::Historian => "Ты Историан: извлекаешь знания из журнала.",
     };
@@ -96,8 +100,7 @@ impl LlmWorker {
                 .trim_end_matches("```");
             return Self::parse_reply(inner);
         }
-        let items = sint_brev::parse(trimmed)
-            .map_err(|e| ActorError::Syntax(format!("{e}")))?;
+        let items = sint_brev::parse(trimmed).map_err(|e| ActorError::Syntax(format!("{e}")))?;
         if items.is_empty() {
             return Err(ActorError::Refused("пустой ответ".into()));
         }
@@ -137,7 +140,12 @@ impl Worker for LlmWorker {
             .rev()
             .take(5)
             .rev()
-            .map(|h| format!("Попытка {}: провал на {}:\n{}", h.attempt, h.stage, h.summary))
+            .map(|h| {
+                format!(
+                    "Попытка {}: провал на {}:\n{}",
+                    h.attempt, h.stage, h.summary
+                )
+            })
             .collect();
 
         let prompt = format!(
@@ -179,10 +187,9 @@ mod tests {
 
     #[test]
     fn parses_patch_reply() {
-        let out = LlmWorker::parse_reply(
-            "(patch (target \"a.py\") (replace (find \"x\") (with \"y\")))",
-        )
-        .unwrap();
+        let out =
+            LlmWorker::parse_reply("(patch (target \"a.py\") (replace (find \"x\") (with \"y\")))")
+                .unwrap();
         match out {
             ActorOutput::Nodes(n) => assert_eq!(n.len(), 1),
             _ => panic!("не Nodes"),
@@ -191,16 +198,16 @@ mod tests {
 
     #[test]
     fn strips_markdown_fence() {
-        let out = LlmWorker::parse_reply(
-            "```brev\n(new-file (path \"a.py\") (content \"x\"))\n```",
-        )
-        .unwrap();
+        let out =
+            LlmWorker::parse_reply("```brev\n(new-file (path \"a.py\") (content \"x\"))\n```")
+                .unwrap();
         assert!(matches!(out, ActorOutput::Nodes(_)));
     }
 
     #[test]
     fn parses_verdict_note() {
-        let out = LlmWorker::parse_reply("(verdict (ok false) (note \"нет идемпотентности\"))").unwrap();
+        let out =
+            LlmWorker::parse_reply("(verdict (ok false) (note \"нет идемпотентности\"))").unwrap();
         match out {
             ActorOutput::Notes(n) => assert!(n.contains("идемпотентности")),
             _ => panic!("не Notes"),
@@ -235,6 +242,9 @@ mod tests {
                 temperature: 0.7,
             },
         );
-        assert!(err.is_err(), "без OPENAI_API_KEY сборка должна падать с NoKey");
+        assert!(
+            err.is_err(),
+            "без OPENAI_API_KEY сборка должна падать с NoKey"
+        );
     }
 }

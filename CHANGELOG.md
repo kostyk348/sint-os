@@ -3,6 +3,31 @@
 Все заметные изменения SINT-OS документируются в этом файле.
 Формат — Keep a Changelog, версии — semver.
 
+## [1.5.4] — 2026-12-09
+
+### Добавлено — нативная интеграция OpenCode Go (по образцу pi-mono, а не «через OpenAI»)
+- `zen://` больше не поднимает голый OpenAiProvider: в sint-llm появился
+  `zen::ZenProvider` — провайдер подписки с собственным именем, chat через
+  openai-совместимый gateway `opencode.ai/inference/go/v1` (Bearer
+  OPENCODE_API_KEY, User-Agent `sint-os/x.y.z` по рекомендации доков,
+  стабильный x-opencode-session) и нативным методом `usage()`.
+- **Usage-окна подписки как в pi-subs-usage** (pi-mono, MIT, © Mario
+  Zechner — порт их парсера `go()`): `GET /inference/go/v1/usage` →
+  rolling (5ч) / weekly / monthly; шкала 0–100 (0.5 = 0.5%), overage до
+  100 000; сброс — resetInSec или resetsAt (ISO/epoch); отсутствующие
+  окна пропускаются; нет rolling → «некорректные данные квоты».
+- API: `GET /api/v1/usage?service=opencode` (кеш 60с); 401/403 от OpenCode
+  превращаются в понятные сообщения (ключ отклонён / нужна подписка Go —
+  EntitlementError), live-проверено: фейковый ключ → «ключ отклонён (401)».
+- GUI: карточка OpenCode в «🔗 Подключениях» показывает consumed-бары
+  `5h ██░░░░░░ 19% ↻2ч40м | 7d ██░░░░░░ 20% ↻пт 12:11 | мес ░░░░░░░░ 0.5%
+  ↻29 дек 07:00` (цвет по заполнению, авто-обновление раз в 2 минуты,
+  кнопка ↻) — как статус-бар Pi.
+- Транспорт: `CurlTransport::get_with_status` (HTTP-код ответа) — раньше
+  GET не отличал 401 от 200.
+- Тесты: parse (фикстура pi-subs-usage), ISO/epoch/overage, ошибки данных,
+  форма спеки zen://, API без ключа; 181→186.
+
 ## [1.5.3] — 2026-12-09
 
 ### Исправлено — ключ OpenCode Go / Google через «⌨ Вставить токен» больше не оставляет mock://demo

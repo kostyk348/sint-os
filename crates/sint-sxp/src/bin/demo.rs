@@ -51,7 +51,9 @@ fn main() {
                         "properties":{"a":{"type":"number"},"b":{"type":"number"},"op":{"type":"string","enum":["+","-","*"]}},
                         "required":["a","b","op"]
                     }),
-                    "when" => serde_json::json!({"type":"object","properties":{},"additionalProperties":false}),
+                    "when" => {
+                        serde_json::json!({"type":"object","properties":{},"additionalProperties":false})
+                    }
                     "hash" => serde_json::json!({
                         "type":"object",
                         "properties":{"text":{"type":"string"}},
@@ -60,7 +62,11 @@ fn main() {
                     _ => serde_json::Value::Null,
                 };
                 if schema.is_null() {
-                    let _ = writeln!(out, "{}", format!(r#"{{"ok":false,"error":"нет инструмента {tool}"}}"#));
+                    let _ = writeln!(
+                        out,
+                        "{}",
+                        format!(r#"{{"ok":false,"error":"нет инструмента {tool}"}}"#)
+                    );
                 } else {
                     let _ = writeln!(
                         out,
@@ -81,11 +87,8 @@ fn main() {
                             Some("-") => a - b,
                             Some("*") => a * b,
                             _ => {
-                                let _ = writeln!(
-                                    out,
-                                    "{}",
-                                    r#"{"ok":false,"error":"неизвестная op"}"#
-                                );
+                                let _ =
+                                    writeln!(out, "{}", r#"{"ok":false,"error":"неизвестная op"}"#);
                                 let _ = out.flush();
                                 continue;
                             }

@@ -29,7 +29,13 @@ impl Historian {
         Self { docs: Vec::new() }
     }
 
-    pub fn add(&mut self, id: impl Into<String>, text: impl Into<String>, time_unix: u64, state: SintState) {
+    pub fn add(
+        &mut self,
+        id: impl Into<String>,
+        text: impl Into<String>,
+        time_unix: u64,
+        state: SintState,
+    ) {
         self.docs.push(Doc {
             id: id.into(),
             text: text.into(),
@@ -102,8 +108,7 @@ impl Historian {
             }
         }
         let n = self.docs.len() as f64;
-        let avg_len =
-            self.docs.iter().map(|d| d.text.len()).sum::<usize>() as f64 / n.max(1.0);
+        let avg_len = self.docs.iter().map(|d| d.text.len()).sum::<usize>() as f64 / n.max(1.0);
 
         let mut scored: Vec<(String, f64, String)> = self
             .docs
@@ -123,7 +128,8 @@ impl Historian {
                         / (df.get(t).copied().unwrap_or(0) as f64 + 0.5)
                         + 1.0)
                         .ln();
-                    let tf_norm = (f as f64 * 2.2) / (f as f64 + 1.2 * (0.25 + 0.75 * len / avg_len));
+                    let tf_norm =
+                        (f as f64 * 2.2) / (f as f64 + 1.2 * (0.25 + 0.75 * len / avg_len));
                     score += idf * tf_norm;
                 }
                 // Temporal decay по полу-периоду 30 дней.
@@ -205,9 +211,24 @@ mod tests {
     #[test]
     fn query_ranks_relevant_first() {
         let mut h = Historian::new();
-        h.add("d1", "разложение на простые множители solve", now(), SintState::Accepted);
-        h.add("d2", "конфигурация протокола Modbus RTU", now(), SintState::Draft);
-        h.add("d3", "solve: разложение числа на множители тест", now(), SintState::Accepted);
+        h.add(
+            "d1",
+            "разложение на простые множители solve",
+            now(),
+            SintState::Accepted,
+        );
+        h.add(
+            "d2",
+            "конфигурация протокола Modbus RTU",
+            now(),
+            SintState::Draft,
+        );
+        h.add(
+            "d3",
+            "solve: разложение числа на множители тест",
+            now(),
+            SintState::Accepted,
+        );
         let hits = h.query("разложение множители", 2);
         assert_eq!(hits.len(), 2);
         assert_ne!(hits[0].0, "d2", "нерелевантный документ отфильтрован");
@@ -219,11 +240,19 @@ mod tests {
         let t = now();
         h.add("новый", "solve множители", t, SintState::Accepted);
         // 120 дней назад (~4 полупериода → вес ~1/16).
-        h.add("старый", "solve множители", t - 120 * 86_400, SintState::Accepted);
+        h.add(
+            "старый",
+            "solve множители",
+            t - 120 * 86_400,
+            SintState::Accepted,
+        );
         let hits = h.query("solve множители", 10);
         assert_eq!(hits.len(), 2);
         let get = |id: &str| hits.iter().find(|h| h.0 == id).unwrap().1;
-        assert!(get("новый") > get("старый"), "свежий документ должен весить больше");
+        assert!(
+            get("новый") > get("старый"),
+            "свежий документ должен весить больше"
+        );
     }
 
     #[test]

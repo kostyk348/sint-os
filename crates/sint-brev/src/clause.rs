@@ -42,7 +42,10 @@ pub struct BrevError {
 
 impl BrevError {
     pub fn new(code: ErrorCode, msg: impl Into<String>) -> Self {
-        Self { code, msg: msg.into() }
+        Self {
+            code,
+            msg: msg.into(),
+        }
     }
     pub fn parse(msg: impl Into<String>) -> Self {
         Self::new(ErrorCode::EParse, msg)
@@ -61,7 +64,10 @@ impl BrevError {
     }
     /// try/attempt не ловят CAP/FUEL/DEPTH — иначе обработчиком обойти песочницу.
     pub fn is_uncatchable(&self) -> bool {
-        matches!(self.code, ErrorCode::ECaps | ErrorCode::EFuel | ErrorCode::EDepth)
+        matches!(
+            self.code,
+            ErrorCode::ECaps | ErrorCode::EFuel | ErrorCode::EDepth
+        )
     }
 }
 
@@ -240,7 +246,9 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, BrevError> {
                             Some('"') => s.push('"'),
                             Some('\\') => s.push('\\'),
                             other => {
-                                return Err(BrevError::parse(format!("неизвестный escape \\{other:?}")))
+                                return Err(BrevError::parse(format!(
+                                    "неизвестный escape \\{other:?}"
+                                )))
                             }
                         },
                         Some(c) => s.push(c),
@@ -297,7 +305,9 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, BrevError> {
                         break;
                     }
                 }
-                let n: f64 = s.parse().map_err(|_| BrevError::parse(format!("плохое число «{s}»")))?;
+                let n: f64 = s
+                    .parse()
+                    .map_err(|_| BrevError::parse(format!("плохое число «{s}»")))?;
                 out.push(Tok::Num(n));
             }
             c if c.is_alphabetic() => {
@@ -325,26 +335,64 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, BrevError> {
 /// (имя, арность); -1 — минимум 1 аргумент (вариадик), -2 — минимум 2.
 pub const BUILTINS: &[(&str, i32)] = &[
     // R7: операторы как функции
-    ("add", 2), ("sub", 2), ("mul", 2), ("div", 2), ("mod", 2),
-    ("eq", 2), ("lt", 2), ("gt", 2), ("le", 2), ("ge", 2),
+    ("add", 2),
+    ("sub", 2),
+    ("mul", 2),
+    ("div", 2),
+    ("mod", 2),
+    ("eq", 2),
+    ("lt", 2),
+    ("gt", 2),
+    ("le", 2),
+    ("ge", 2),
     // коллекции/словари (порядок вставки — детерминизм)
-    ("len", 1), ("get", 2), ("set", 3), ("has", 2), ("del", 2),
-    ("keys", 1), ("vals", 1), ("dict", -2), ("range", 2),
-    ("map", 2), ("filter", 2), ("reduce", 3),
-    ("first", 1), ("restf", 1), ("cons", 2),
+    ("len", 1),
+    ("get", 2),
+    ("set", 3),
+    ("has", 2),
+    ("del", 2),
+    ("keys", 1),
+    ("vals", 1),
+    ("dict", -2),
+    ("range", 2),
+    ("map", 2),
+    ("filter", 2),
+    ("reduce", 3),
+    ("first", 1),
+    ("restf", 1),
+    ("cons", 2),
     // строки
-    ("format", -2), ("prn", -1), ("println", -1),
-    ("upper", 1), ("lower", 1), ("contains", 2), ("trim", 1),
-    ("split", 2), ("join", 2), ("chars", 1),
+    ("format", -2),
+    ("prn", -1),
+    ("println", -1),
+    ("upper", 1),
+    ("lower", 1),
+    ("contains", 2),
+    ("trim", 1),
+    ("split", 2),
+    ("join", 2),
+    ("chars", 1),
     // эффекты (гейтятся caps)
-    ("read", 1), ("write", 2), ("append", 2), ("exec", -1),
+    ("read", 1),
+    ("write", 2),
+    ("append", 2),
+    ("exec", -1),
     // пути
-    ("path_join", 2), ("dirname", 1), ("basename", 1),
+    ("path_join", 2),
+    ("dirname", 1),
+    ("basename", 1),
     // JSON и служебные
-    ("json_parse", 1), ("json_print", 1),
-    ("type", 1), ("str", 1), ("num", 1), ("abs", 1), ("floor", 1), ("ceil", 1),
+    ("json_parse", 1),
+    ("json_print", 1),
+    ("type", 1),
+    ("str", 1),
+    ("num", 1),
+    ("abs", 1),
+    ("floor", 1),
+    ("ceil", 1),
     // try/attempt (E-CAP/E-FUEL/E-DEPTH не ловят — см. eval)
-    ("try", 2), ("attempt", 1),
+    ("try", 2),
+    ("attempt", 1),
 ];
 
 pub fn builtin_arity(name: &str) -> Option<i32> {
@@ -443,7 +491,9 @@ impl Parser {
     fn ident(&mut self) -> Result<String, BrevError> {
         match self.next() {
             Some(Tok::Name(n)) => Ok(n),
-            other => Err(BrevError::parse(format!("ожидается имя, получено {other:?}"))),
+            other => Err(BrevError::parse(format!(
+                "ожидается имя, получено {other:?}"
+            ))),
         }
     }
 
@@ -536,7 +586,9 @@ impl Parser {
         loop {
             match self.peek().cloned() {
                 None => break,
-                Some(Tok::Name(n)) if n == "caps" && self.toks.get(self.pos + 1) == Some(&Tok::LParen) => {
+                Some(Tok::Name(n))
+                    if n == "caps" && self.toks.get(self.pos + 1) == Some(&Tok::LParen) =>
+                {
                     self.pos += 2;
                     let mut caps = Vec::new();
                     while self.peek() != Some(&Tok::RParen) && self.peek().is_some() {
@@ -548,7 +600,10 @@ impl Parser {
                     self.eat_dot()?;
                     items.push(Item::Caps(caps));
                 }
-                Some(Tok::Name(n)) if n == "record" && matches!(self.toks.get(self.pos + 1), Some(Tok::Name(_))) => {
+                Some(Tok::Name(n))
+                    if n == "record"
+                        && matches!(self.toks.get(self.pos + 1), Some(Tok::Name(_))) =>
+                {
                     self.pos += 1;
                     let rname = self.ident()?;
                     if self.next() != Some(Tok::LParen) {
@@ -572,7 +627,10 @@ impl Parser {
                     self.eat_dot()?;
                     items.push(Item::Record(rname.clone(), fields.clone()));
                 }
-                Some(Tok::Name(n)) if n == "macro" && matches!(self.toks.get(self.pos + 1), Some(Tok::Name(_))) => {
+                Some(Tok::Name(n))
+                    if n == "macro"
+                        && matches!(self.toks.get(self.pos + 1), Some(Tok::Name(_))) =>
+                {
                     self.pos += 1;
                     let mname = self.ident()?;
                     if self.next() != Some(Tok::LParen) {
@@ -599,7 +657,11 @@ impl Parser {
                     let template = self.parse_template()?;
                     self.eat_dot()?;
                     self.macros.insert(mname.clone(), params.len());
-                    items.push(Item::Macro { name: mname, params, template });
+                    items.push(Item::Macro {
+                        name: mname,
+                        params,
+                        template,
+                    });
                 }
                 Some(Tok::Name(_)) => items.push(self.parse_name_item()?),
                 Some(_) => {
@@ -629,8 +691,9 @@ impl Parser {
             loop {
                 match self.toks.get(j) {
                     Some(Tok::Name(_)) => j += 1,
-                    Some(Tok::Dot) if matches!(self.toks.get(j + 1), Some(Tok::Dot))
-                        && matches!(self.toks.get(j + 2), Some(Tok::Dot)) =>
+                    Some(Tok::Dot)
+                        if matches!(self.toks.get(j + 1), Some(Tok::Dot))
+                            && matches!(self.toks.get(j + 2), Some(Tok::Dot)) =>
                     {
                         j += 3;
                     }
@@ -717,7 +780,13 @@ impl Parser {
                     self.variadic.insert(name.clone());
                 }
             }
-            return Ok(Item::Clause { name, params, rest, body, guard });
+            return Ok(Item::Clause {
+                name,
+                params,
+                rest,
+                body,
+                guard,
+            });
         }
         // не определение — откат и разбор как выражения
         self.pos = start;
@@ -774,7 +843,9 @@ impl Parser {
                             items.push(Data::List(vec![Data::Sym(",".into()), g]));
                         }
                         other => {
-                            return Err(BrevError::parse(format!("вставка «,» без имени: {other:?}")))
+                            return Err(BrevError::parse(format!(
+                                "вставка «,» без имени: {other:?}"
+                            )))
                         }
                     }
                 }
@@ -783,7 +854,9 @@ impl Parser {
                     items.push(Data::Op(o));
                 }
                 other => {
-                    return Err(BrevError::parse(format!("шаблон: неожиданный токен {other:?}")))
+                    return Err(BrevError::parse(format!(
+                        "шаблон: неожиданный токен {other:?}"
+                    )))
                 }
             }
         }
@@ -918,13 +991,15 @@ impl Parser {
                             break;
                         }
                         Some(Tok::Name(_)) => params.push(self.ident()?),
-                        other => {
-                            return Err(BrevError::parse(format!("лямбда: токен {other:?}")))
-                        }
+                        other => return Err(BrevError::parse(format!("лямбда: токен {other:?}"))),
                     }
                 }
                 let body = self.parse_expr()?;
-                Ok(Expr::Lambda { params, rest: None, body: Box::new(body) })
+                Ok(Expr::Lambda {
+                    params,
+                    rest: None,
+                    body: Box::new(body),
+                })
             }
             Some(Tok::LParen) => {
                 let e = self.parse_expr()?;

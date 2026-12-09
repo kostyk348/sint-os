@@ -94,7 +94,9 @@ impl Tool for GrepTool {
             if hits.len() >= max {
                 break;
             }
-            let Ok(bytes) = std::fs::read(&f) else { continue };
+            let Ok(bytes) = std::fs::read(&f) else {
+                continue;
+            };
             if bytes.contains(&0) || bytes.len() > 1_000_000 {
                 continue;
             }
@@ -120,7 +122,11 @@ impl Tool for GrepTool {
         ToolResult::ok(format!(
             "{}{}\n(совпадений: {total})",
             hits.join("\n"),
-            if total == max { " — лимит достигнут" } else { "" }
+            if total == max {
+                " — лимит достигнут"
+            } else {
+                ""
+            }
         ))
     }
 }
