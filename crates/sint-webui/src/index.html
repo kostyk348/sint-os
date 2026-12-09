@@ -1712,7 +1712,7 @@ async function renderConnections(w) {
         ${src.note ? ' — ' + esc(src.note) : ''}</div>` : ''}
       <div class="row" style="margin-top:8px;flex-wrap:wrap">
         ${svc.id !== 'gemini' && svc.id !== 'chatgpt' ? `<button class="btn" data-act="import" data-svc="${svc.id}" ${src && src.found ? '' : 'title="файл не найден — импорт вернёт ошибку"'}>⤵ Импорт из CLI</button>` : ''}
-        ${svc.id !== 'opencode' && svc.id !== 'google' ? `<button class="btn" data-act="paste" data-svc="${svc.id}">⌨ Вставить токен</button>` : ''}
+        <button class="btn" data-act="paste" data-svc="${svc.id}">⌨ Вставить токен</button>
         ${on && conn.refreshable ? `<button class="btn" data-act="refresh" data-id="${esc(conn.id)}">⟳ Обновить токен</button>` : ''}
         ${on ? `<button class="btn danger" data-act="off" data-id="${esc(conn.id)}">Отключить</button>` : ''}
         <span class="hint" style="align-self:center">спека для чата/бота: <b class="mono" style="color:var(--fg)">${esc(on ? conn.spec : svc.spec)}</b></span>
@@ -1736,7 +1736,7 @@ async function renderConnections(w) {
       reg.style.display = 'block';
       reg.innerHTML = `
         <div class="form-2col">
-          <div class="field"><label>${svc.id === 'gemini' ? 'Ключ AI Studio' : svc.id === 'claude' ? 'OAuth-токен (sk-ant-oat01-…)' : 'Токен учётки (для пары: access|refresh)'}</label>
+          <div class="field"><label>${svc.id === 'gemini' ? 'Ключ AI Studio' : svc.id === 'claude' ? 'OAuth-токен (sk-ant-oat01-…)' : svc.id === 'opencode' ? 'Ключ OpenCode Go/Zen (personal API key)' : svc.id === 'google' ? 'Google-токен (для пары: access|refresh)' : 'Токен учётки (для пары: access|refresh)'}</label>
             <input type="password" spellcheck="false" autocomplete="off" data-f="token" placeholder="вставьте сюда"></div>
           ${svc.id === 'chatgpt' ? '<div class="field"><label>ChatGPT-Account-Id (опционально)</label><input type="text" data-f="account_id" placeholder="account_id из auth.json"></div>' : ''}
         </div>

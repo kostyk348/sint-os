@@ -3,6 +3,24 @@
 Все заметные изменения SINT-OS документируются в этом файле.
 Формат — Keep a Changelog, версии — semver.
 
+## [1.5.3] — 2026-12-09
+
+### Исправлено — ключ OpenCode Go / Google через «⌨ Вставить токен» больше не оставляет mock://demo
+- В v1.5.1 `connect_manual` не имел ветки `opencode`: ключ сохранялся в
+  keys.env, но авто-выбор провайдера про OPENCODE_API_KEY не знал →
+  effective оставался `mock://demo` и ничего не грузилось. Теперь ветка
+  `opencode` ставит ЯВНУЮ спеку `zen://gpt-5.3-codex` (effective не зависит
+  от auto-chain вообще), ветка `google` принимает «access|refresh» (или один
+  access) → `GOOGLE_OAUTH_*` + `google://gemini-2.5-pro`.
+- Кнопка «⌨ Вставить токен» снова показана на карточках OpenCode и Google
+  (в v1.5.2 была скрыта — оставался только импорт auth.json/oauth_creds.json).
+- Путь через «⚙ Настройки» (только ключ, поле модели пусто) в v1.5.2 уже
+  поднимал `zen://gpt-5.3-codex` — проверено live; теперь оба пути
+  эквивалентны. Порядок авто-выбора при нескольких подписках прежний:
+  openai → anthropic → claude → chatgpt → gemini → opencode → google.
+- Тест `manual_opencode_google_connect`; live: paste → `zen://gpt-5.3-codex`,
+  каталог 152 модели через /api/v1/models, disconnect чистит ключи.
+
 ## [1.5.2] — 2026-12-08
 
 ### Добавлено — автомодели (как в Hermes) и подписки OpenCode Go/Zen + Google
