@@ -10,7 +10,7 @@
 
 ![CI](https://github.com/kostyk348/sint-os/actions/workflows/ci.yml/badge.svg)
 ![Release](https://img.shields.io/github/v/release/kostyk348/sint-os)
-![Tests](https://img.shields.io/badge/tests-167_passing-3fb950)
+![Tests](https://img.shields.io/badge/tests-181_passing-3fb950)
 ![Rust](https://img.shields.io/badge/Rust-stable-orange)
 ![License](https://img.shields.io/github/license/kostyk348/sint-os)
 
@@ -141,7 +141,7 @@ SINT-OS — агентский харнесс уровня Pi/Hermes **с пол
 
 ```bash
 cargo build --release -p sint-cli -p sint-sxp
-cargo test --workspace          # 167 тестов: E2E бинарником, API, BREV-программы, GUI-сервер
+cargo test --workspace          # 181 тестов: E2E бинарником, API, BREV-программы, GUI-сервер
 
 # Логин и статус провайдеров (ключи в .sint/keys.env, права 600)
 sint login --provider openai --key sk-...
@@ -172,6 +172,8 @@ sint serve --vault demo-vault --workspace ws \
 #   POST /api/v1/keys {"plan":free|pro|team} · DELETE /api/v1/keys?key=…
 #   POST /api/v1/connections {service, token, account_id} — подписка вручную
 #   любая openai-совместимая платформа: openai://модель@base?env=ИМЯ_КЛЮЧА
+#   автомодели: GET /api/v1/models?spec=… — живые списки (кеш 5 мин),
+#   GUI чат-селектор и настройки подтягивают их сами
 #   POST /api/v1/connections/import {service} — импорт учётки из CLI
 #   POST /api/v1/connections/refresh {id} · DELETE /api/v1/connections?id=…
 
@@ -388,7 +390,7 @@ account from a CLI tool you already use, or accepts a pasted token. Window
 
 ```bash
 cargo build --release -p sint-cli -p sint-sxp
-cargo test --workspace          # 167 tests: binary E2E, API, BREV programs, GUI server
+cargo test --workspace          # 181 tests: binary E2E, API, BREV programs, GUI server
 
 sint login --provider openai --key sk-...
 sint providers
@@ -418,6 +420,8 @@ sint serve --vault demo-vault --workspace ws \
 #   POST /api/v1/keys {"plan":free|pro|team} · DELETE /api/v1/keys?key=…
 #   POST /api/v1/connections {service, token, account_id} — manual subscription
 #   any OpenAI-compatible platform: openai://model@base?env=KEY_ENV_NAME
+#   auto-models: GET /api/v1/models?spec=… — live lists (5 min cache),
+#   GUI chat selector and settings pull them automatically
 #   POST /api/v1/connections/import {service} — import from a CLI account
 #   POST /api/v1/connections/refresh {id} · DELETE /api/v1/connections?id=…
 

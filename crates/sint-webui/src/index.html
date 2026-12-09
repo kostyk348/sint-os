@@ -927,6 +927,38 @@ function openChat(opts) {
           if (spec === eff) o.selected = true;
           msel.appendChild(o);
         });
+        // Автомодели (как в Hermes): текущая спека, затем подключённые
+        // подписки — первый непустой листинг; сервер кеширует на 5 минут.
+        const specWithModel = (spec, model) => {
+          const i = spec.indexOf('://');
+          if (i < 0) return spec;
+          const rest = spec.slice(i + 3), at = rest.indexOf('@');
+          return at >= 0 ? spec.slice(0, i) + '://' + model + rest.slice(at) : spec.slice(0, i) + '://' + model;
+        };
+        const candidates = [eff];
+        (conn.connections || []).forEach(c => {
+          if (c.spec && !candidates.includes(c.spec)) candidates.push(c.spec);
+        });
+        let loaded = null;
+        for (const sp of candidates) {
+          try {
+            const mr = await API.get('/api/v1/models?spec=' + encodeURIComponent(sp));
+            if (mr.models && mr.models.length) {
+              loaded = { spec: sp, models: mr.models.slice(0, 300), cached: mr.cached };
+              break;
+            }
+          } catch {}
+        }
+        if (loaded) {
+          const og = document.createElement('optgroup');
+          og.label = 'модели · ' + loaded.spec.split('://')[0] + (loaded.cached ? ' (кеш)' : ' (live)');
+          loaded.models.forEach(m => {
+            const o = el('option', null, m);
+            o.value = specWithModel(loaded.spec, m);
+            og.appendChild(o);
+          });
+          msel.appendChild(og);
+        }
         msel.addEventListener('change', async () => {
           try {
             await API.post('/api/v1/provider', { spec: msel.value });
@@ -1625,7 +1657,8 @@ const CONN_SERVICES = [
   { id: 'claude',   title: 'Claude Pro/Max',           spec: 'claude://claude-sonnet-4-5',  desc: 'OAuth-токен учётки Claude Code → Messages API с beta-флагом подписки' },
   { id: 'chatgpt',  title: 'ChatGPT Plus/Pro (Codex)', spec: 'codex://gpt-5-codex',          desc: 'Codex-бэкенд Responses API, авто-обновление токена по refresh_token' },
   { id: 'gemini',   title: 'Gemini (AI Studio)',        spec: 'gemini://gemini-2.5-pro',      desc: 'ключ AI Studio через официальный OpenAI-совместимый эндпоинт' },
-  { id: 'opencode', title: 'OpenCode (перенос ключей)', spec: '— по содержимому auth.json',   desc: 'перенос ключей из auth.json: anthropic/openai/google + openai-совместимые (openrouter, groq, mistral, deepseek, xai, together)' },
+  { id: 'opencode', title: 'OpenCode (Go/Zen + ключи)', spec: 'zen://gpt-5.3-codex',       desc: 'подписка OpenCode Go/Zen (provider opencode в auth.json) + перенос ключей anthropic/openai/google и openai-совместимых (openrouter, groq, mistral, deepseek, xai, together)' },
+  { id: 'google',   title: 'Google (gemini-cli OAuth — подписка)', spec: 'google://gemini-2.5-pro', desc: 'учётка Google из ~/.gemini/oauth_creds.json → Code Assist API, авто-refresh по refresh_token' },
 ];
 
 function openConnectionsWindow() {
@@ -1679,7 +1712,7 @@ async function renderConnections(w) {
         ${src.note ? ' — ' + esc(src.note) : ''}</div>` : ''}
       <div class="row" style="margin-top:8px;flex-wrap:wrap">
         ${svc.id !== 'gemini' && svc.id !== 'chatgpt' ? `<button class="btn" data-act="import" data-svc="${svc.id}" ${src && src.found ? '' : 'title="файл не найден — импорт вернёт ошибку"'}>⤵ Импорт из CLI</button>` : ''}
-        ${svc.id !== 'opencode' ? `<button class="btn" data-act="paste" data-svc="${svc.id}">⌨ Вставить токен</button>` : ''}
+        ${svc.id !== 'opencode' && svc.id !== 'google' ? `<button class="btn" data-act="paste" data-svc="${svc.id}">⌨ Вставить токен</button>` : ''}
         ${on && conn.refreshable ? `<button class="btn" data-act="refresh" data-id="${esc(conn.id)}">⟳ Обновить токен</button>` : ''}
         ${on ? `<button class="btn danger" data-act="off" data-id="${esc(conn.id)}">Отключить</button>` : ''}
         <span class="hint" style="align-self:center">спека для чата/бота: <b class="mono" style="color:var(--fg)">${esc(on ? conn.spec : svc.spec)}</b></span>
@@ -1752,6 +1785,7 @@ function openSettingsWindow() {
     html: `<div class="pane"><div class="pane-scroll" data-region="body">
       <div data-region="provider"></div>
       <div data-region="keys" style="border-top:1px solid var(--border);margin-top:10px"></div>
+      <datalist id="model-dl"></datalist>
     </div></div>`,
     onShown: w => { renderProviderCfg(w); renderKeysCfg(w); },
   });
@@ -1772,21 +1806,42 @@ async function renderProviderCfg(w) {
   let p;
   try { p = await API.get('/api/v1/provider'); }
   catch (e) {
-    reg.innerHTML = '';
-    reg.appendChild(el('div', 'empty', 'Провайдер недоступен: ' + e.message));
+    const reg = $('[data-region=provider]', w.el);
+    if (reg) reg.innerHTML = `<div class="empty">Провайдер недоступен: ${esc(e.message)}</div>`;
     return;
   }
+  // Автомодели (как в Hermes): подсказки для поля «Модель для чата» —
+  // текущая спека, затем подключённые подписки; кеш листинга — 5 минут.
+  (async () => {
+    const cands = [(p.effective || '').trim()];
+    let conns = { connections: [] };
+    try { conns = await API.get('/api/v1/connections'); } catch {}
+    (conns.connections || []).forEach(c => {
+      if (c.spec && !cands.includes(c.spec)) cands.push(c.spec);
+    });
+    for (const sp of cands) {
+      if (!sp) continue;
+      try {
+        const mr = await API.get('/api/v1/models?spec=' + encodeURIComponent(sp));
+        if (mr.models && mr.models.length) {
+          const dl = document.getElementById('model-dl');
+          if (dl) dl.innerHTML = mr.models.slice(0, 500).map(m => `<option value="${esc(m)}">`).join('');
+          return;
+        }
+      } catch {}
+    }
+  })();
   const dot = on => on ? '<span style="color:#3fb950">●</span>' : '<span style="color:var(--fg-faint)">○</span>';
   reg.innerHTML = `
     <div class="toolbar"><b style="font-size:12px">Провайдер и API-ключи модели</b>
       <span class="hint">ключи → .sint/keys.env (600) · модель → .sint/provider.txt · без перезапуска</span></div>
     <div style="padding:10px 14px">
       <div class="hint" style="margin-bottom:8px">Сейчас действует: <b class="mono" style="color:var(--fg)">${esc(p.effective)}</b>
-        &nbsp;·&nbsp; ключи: OpenAI ${dot(p.keys.openai)} Anthropic ${dot(p.keys.anthropic)}</div>
+        &nbsp;·&nbsp; ключи: OpenAI ${dot(p.keys.openai)} Anthropic ${dot(p.keys.anthropic)} · Claude ${dot(p.keys.claude)} ChatGPT ${dot(p.keys.chatgpt)} Gemini ${dot(p.keys.gemini)} OpenCode ${dot(p.keys.opencode)} Google ${dot(p.keys.google)}</div>
       <div class="form-2col">
         <div class="field"><label>Модель для чата (пусто — авто по ключам)</label>
-          <input type="text" data-f="spec" spellcheck="false"
-                 placeholder="claude://claude-sonnet-4-5 · codex://gpt-5-codex · gemini://gemini-2.5-pro · openai://gpt-4o-mini · local://qwen@http://127.0.0.1:8080/v1"
+          <input type="text" data-f="spec" spellcheck="false" list="model-dl"
+                 placeholder="claude://claude-sonnet-4-5 · codex://gpt-5-codex · gemini://gemini-2.5-pro · zen://gpt-5.3-codex · google://gemini-2.5-pro · openai://gpt-4o-mini · local://qwen@http://127.0.0.1:8080/v1"
                  value="${esc(p.override || '')}"></div>
         <div class="field"><label>Ключ провайдера (вставить сюда)</label>
           <input type="password" data-f="apikey" spellcheck="false" autocomplete="off" placeholder="sk-…"></div>
@@ -1795,6 +1850,9 @@ async function renderProviderCfg(w) {
         <select data-f="keyname" style="background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:6px 8px;width:100%">
           <option value="OPENAI_API_KEY">OPENAI_API_KEY — OpenAI / совместимый API</option>
           <option value="ANTHROPIC_API_KEY">ANTHROPIC_API_KEY — Anthropic</option>
+          <option value="OPENCODE_API_KEY">OPENCODE_API_KEY — OpenCode Go/Zen</option>
+          <option value="GEMINI_API_KEY">GEMINI_API_KEY — Gemini (AI Studio)</option>
+          <option value="GOOGLE_OAUTH_ACCESS_TOKEN">GOOGLE_OAUTH_ACCESS_TOKEN — Google (Code Assist)</option>
         </select></div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:2px">
         <button class="btn primary" data-act="save-provider">Сохранить и применить</button>

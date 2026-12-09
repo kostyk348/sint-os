@@ -3,6 +3,42 @@
 Все заметные изменения SINT-OS документируются в этом файле.
 Формат — Keep a Changelog, версии — semver.
 
+## [1.5.2] — 2026-12-08
+
+### Добавлено — автомодели (как в Hermes) и подписки OpenCode Go/Zen + Google
+- **Авто-подтягивание моделей**: `GET /api/v1/models?spec=…` (кеш 5 мин) —
+  openai-совместимые `/models`, Anthropic/Claude `/v1/models` (OAuth Bearer
+  для подписки), Gemini нативный `/v1beta/models` (с фильтром нетекстовых),
+  OpenCode Go/Zen — **живой каталог models.opencode.ai** (152 модели,
+  проверено live), Codex/Google — статические семейства. GUI: чат-селектор
+  показывает optgroup «модели · провайдер (live)» по текущей спеке, а при
+  её отказе — по подключённым подпискам; в «⚙ Настройках» поле модели
+  получило datalist-подсказки. Отказ API листинга — честная ошибка, а не
+  пустой список.
+- **Подписка OpenCode Go/Zen**: провайдер `zen://модель` — OpenAI-совместимый
+  `https://opencode.ai/inference/go/v1` с Bearer `OPENCODE_API_KEY`;
+  провайдер шлёт обязательные для Go `x-opencode-session` (стабильный id
+  разговора — новый `Provider::set_session` в трейте, агент отдаёт session id)
+  и свой User-Agent. Импорт: провайдер `opencode` (api-ключ или oauth access)
+  из auth.json → `OPENCODE_API_KEY`.
+- **Подписка Google**: провайдер `google://модель` — Code Assist API
+  (`cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse`,
+  форма тела из конвертера gemini-cli: {model, user_prompt_id,
+  request:{contents, generationConfig, tools, systemInstruction}}), tools и
+  стриминг поддержаны; refresh — стандартный Google OAuth2 с публичными
+  кредами клиента gemini-cli. Импорт: `~/.gemini/oauth_creds.json`
+  (access/refresh/expiry) → `GOOGLE_OAUTH_*`; кнопка «Обновить токен» в
+  «🔗 Подключениях» работает для Google. `google://` виден в авто-выборе
+  провайдера, available_specs, `sint providers` и GUI-карточке.
+- Импорт OpenCode: oauth-записи `opencode|opencode-go|opencode-zen`
+  распознаются; copilot и неизвестные провайдеры честно пропускаются.
+- **Ограничение (честно)**: OpenCode v2 хранит креды в SQLite
+  (`~/.local/share/opencode/opencode.db`) — импорт читает legacy auth.json
+  (v2 мигрирует из него при первом запуске; если уже мигрировал — ключ
+  создаётся в Console: opencode.ai/console). Реальный обмен токенами Google/
+  OpenCode не проверялся — учёток в песочнице нет; форматы подтверждены
+  исходниками gemini-cli и документацией OpenCode.
+
 ## [1.5.1] — 2026-12-08
 
 ### Исправлено — «настройки убегают от курсора»

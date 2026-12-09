@@ -5,6 +5,8 @@ use super::{sse_data, ChatRequest, ChatResponse, CurlTransport, LlmError, Provid
 use serde_json::{json, Value};
 
 pub struct OpenAiProvider {
+    /// Стабильный id разговора (x-opencode-session для opencode.ai/inference).
+    pub session: Option<String>,
     pub base_url: String,
     pub api_key: Option<String>,
     pub model: String,
@@ -19,6 +21,7 @@ impl OpenAiProvider {
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             api_key,
+            session: None,
             model: model.into(),
             temperature: 0.7,
             max_tokens: None,
@@ -27,10 +30,29 @@ impl OpenAiProvider {
         }
     }
 
+    fn stable_id(seed: &str) -> String {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in seed.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        format!("{h:016x}")
+    }
+
     fn headers(&self) -> Vec<(String, String)> {
         let mut h = vec![("Content-Type".to_string(), "application/json".to_string())];
         if let Some(k) = &self.api_key {
             h.push(("Authorization".to_string(), format!("Bearer {k}")));
+        }
+        if self.base_url.contains("opencode.ai/inference") {
+            // Требование OpenCode Go: свой User-Agent и стабильный session ID
+            // на каждый разговор.
+            h.push((
+                "User-Agent".to_string(),
+                format!("sint-os/{}", env!("CARGO_PKG_VERSION")),
+            ));
+            let seed = self.session.clone().unwrap_or_else(|| "sint-os".into());
+            h.push(("x-opencode-session".to_string(), Self::stable_id(&seed)));
         }
         h
     }
@@ -96,6 +118,12 @@ impl Provider for OpenAiProvider {
     fn model(&self) -> &str {
         &self.model
     }
+    fn set_session(&mut self, id: &str) {
+        if !id.is_empty() {
+            self.session = Some(id.to_string());
+        }
+    }
+
     fn tokens(&self) -> u64 {
         self.tokens
     }

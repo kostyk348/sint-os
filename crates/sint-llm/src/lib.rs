@@ -15,7 +15,9 @@
 
 pub mod anthropic;
 pub mod codex;
+pub mod gemini;
 pub mod mock;
+pub mod models;
 pub mod openai;
 
 pub use anthropic::AnthropicProvider;
@@ -203,6 +205,8 @@ pub trait Provider: Send {
     fn tokens(&self) -> u64;
     /// Подменить ключ (для нестандартного `--api-key-env`).
     fn set_api_key(&mut self, _key: String) {}
+    /// Стабильный id разговора (заголовки типа x-opencode-session).
+    fn set_session(&mut self, _id: &str) {}
 }
 
 // ---------- транспорт ----------
@@ -293,6 +297,41 @@ impl CurlTransport {
 }
 
 /// Строка SSE → полезная нагрузка `data:` (или None).
+impl CurlTransport {
+    /// GET поверх curl-subprocess (листинг моделей, каталоги).
+    pub fn get(&self, url: &str, headers: &[(String, String)]) -> Result<String, LlmError> {
+        use std::io::Read as _;
+        use std::process::{Command, Stdio};
+
+        let mut cmd = Command::new("curl");
+        cmd.arg("-sS")
+            .arg("--max-time")
+            .arg(self.timeout_s.to_string())
+            .arg("--connect-timeout")
+            .arg("10");
+        for (k, v) in headers {
+            cmd.arg("-H").arg(format!("{k}: {v}"));
+        }
+        cmd.arg(url);
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| LlmError::Transport(format!("curl недоступен: {e}")))?;
+        let mut out = String::new();
+        child
+            .stdout
+            .take()
+            .ok_or_else(|| LlmError::Transport("нет stdout".into()))?
+            .read_to_string(&mut out)
+            .map_err(|e| LlmError::Transport(format!("чтение ответа: {e}")))?;
+        let status = child.wait().map_err(|e| LlmError::Transport(format!("curl: {e}")))?;
+        if !status.success() && out.trim().is_empty() {
+            return Err(LlmError::Transport(format!("curl exit {status}: {url}")));
+        }
+        Ok(out)
+    }
+}
+
 pub fn sse_data(line: &str) -> Option<&str> {
     let rest = line.strip_prefix("data:")?;
     let rest = rest.trim_start();
@@ -333,7 +372,7 @@ pub fn provider_from_spec(spec: &str) -> Result<Box<dyn Provider>, LlmError> {
 /// Отрезать суффикс `?env=NAME` от базы спеки: имя переменной окружения
 /// с ключом (openai-совместимые агрегаторы — openrouter, groq, mistral…).
 /// Вернуть (база без суффикса, имя переменной).
-fn split_env_suffix(base: Option<String>) -> (Option<String>, Option<String>) {
+pub(crate) fn split_env_suffix(base: Option<String>) -> (Option<String>, Option<String>) {
     match base {
         Some(b) => match b.split_once("?env=") {
             Some((b2, e)) => (Some(b2.to_string()), Some(e.to_string())),
@@ -395,6 +434,30 @@ pub fn provider_from_spec_with_env(
                 token,
                 model,
             )))
+        }
+        // Подписка OpenCode Go/Zen: OpenAI-совместимый inference с Bearer
+        // OPENCODE_API_KEY; провайдер добавит x-opencode-session (base
+        // opencode.ai/inference — см. openai.rs).
+        "zen" => {
+            let key = env("OPENCODE_API_KEY")
+                .ok_or_else(|| LlmError::NoKey("OPENCODE_API_KEY".into()))?;
+            Ok(Box::new(OpenAiProvider::new(
+                base.unwrap_or_else(|| models::ZEN_BASE.into()),
+                Some(key),
+                model,
+            )))
+        }
+        // Подписка Google (gemini-cli OAuth → Code Assist API).
+        "google" => {
+            let token = env("GOOGLE_OAUTH_ACCESS_TOKEN")
+                .ok_or_else(|| LlmError::NoKey("GOOGLE_OAUTH_ACCESS_TOKEN".into()))?;
+            let mut p = gemini::GeminiCodeAssistProvider::new(
+                base.unwrap_or_else(|| gemini::CODE_ASSIST_ENDPOINT.into()),
+                token,
+                model,
+            );
+            p.with_refresh(env("GOOGLE_OAUTH_REFRESH_TOKEN"), None);
+            Ok(Box::new(p))
         }
         // Подписка ChatGPT Plus/Pro: Codex-бэкенд (Responses API).
         "codex" => {

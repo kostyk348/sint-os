@@ -221,6 +221,12 @@ pub fn first_run_provider(workspace: &Path, explicit: Option<String>, mock: bool
     Some("mock://demo".into())
 }
 
+/// Кеш листингов моделей: спека → (секунда записи, модели). TTL 300 с
+/// проверяется в маршруте; общий на жизнь сервера.
+static MODELS_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, (u64, Vec<String>)>>,
+> = std::sync::OnceLock::new();
+
 pub fn build_factory(ctx: &ServeCtx) -> Result<ProviderFactory, String> {
     build_factory_for(ctx, None)
 }
@@ -431,6 +437,30 @@ pub fn handle<W: std::io::Write>(
                 }
             }
             Some(ok(provider_status(ctx)))
+        }
+
+        // ━━ авто-модели по спеке (как в Hermes; кеш 5 минут) ━━
+        ("GET", "/models") => {
+            let spec = query_param("spec").unwrap_or_default();
+            if spec.is_empty() {
+                return Some(err(400, "нужен ?spec=… (openai|anthropic|claude|codex|gemini|google|zen|local|mock)"));
+            }
+            let ks = KeyStore { path: ctx.keystore.clone() };
+            let now = now();
+            let cache = MODELS_CACHE.get_or_init(Default::default);
+            let mut c = cache.lock().unwrap();
+            if let Some((t, v)) = c.get(&spec) {
+                if now.saturating_sub(*t) < 300 {
+                    return Some(ok(json!({"spec": spec, "models": v, "cached": true})));
+                }
+            }
+            match sint_llm::models::list_models(&spec, &|n| ks.get(n)) {
+                Ok(models) => {
+                    c.insert(spec.clone(), (now, models.clone()));
+                    Some(ok(json!({"spec": spec, "models": models, "cached": false})))
+                }
+                Err(e) => Some(err(400, &format!("модели «{spec}»: {e}"))),
+            }
         }
 
         // ━━ подключения подписок: Claude / ChatGPT / Gemini / OpenCode ━━
@@ -918,6 +948,8 @@ fn provider_status(ctx: &ServeCtx) -> Value {
     let claude = has("CLAUDE_OAUTH_TOKEN");
     let chatgpt = has("CHATGPT_ACCESS_TOKEN");
     let gemini = has("GEMINI_API_KEY");
+    let opencode = has("OPENCODE_API_KEY");
+    let google = has("GOOGLE_OAUTH_ACCESS_TOKEN");
     let auto = if openai {
         "openai://gpt-4o-mini"
     } else if anthropic {
@@ -928,13 +960,17 @@ fn provider_status(ctx: &ServeCtx) -> Value {
         "codex://gpt-5-codex"
     } else if gemini {
         "gemini://gemini-2.5-pro"
+    } else if opencode {
+        "zen://gpt-5.3-codex"
+    } else if google {
+        "google://gemini-2.5-pro"
     } else {
         "mock://demo"
     };
     json!({
         "workspace": ctx.workspace.as_ref().map(|w| w.display().to_string()),
         "keystore": keystore.as_ref().map(|p| p.display().to_string()),
-        "keys": {"openai": openai, "anthropic": anthropic, "claude": claude, "chatgpt": chatgpt, "gemini": gemini},
+        "keys": {"openai": openai, "anthropic": anthropic, "claude": claude, "chatgpt": chatgpt, "gemini": gemini, "opencode": opencode, "google": google},
         "override": override_spec,
         "server": ctx.provider_spec,
         "effective": override_spec.clone().or_else(|| ctx.provider_spec.clone()).unwrap_or_else(|| auto.to_string()),
