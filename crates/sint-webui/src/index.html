@@ -1708,7 +1708,7 @@ async function loadGoUsage() {
   const reg = document.querySelector('[data-region=usage-opencode]');
   if (!reg) return;
   try {
-    const d = await API.get('/api/v1/usage?service=opencode');
+    const d = await API.get('/api/v1/quota?service=opencode');
     reg.style.display = 'block';
     reg.dataset.loaded = '1';
     reg.innerHTML = 'OpenCode Go: ' + goUsageBars(d.windows || []) +

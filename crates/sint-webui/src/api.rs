@@ -522,8 +522,9 @@ pub fn handle<W: std::io::Write>(
             }
         }
 
-        // ━━ usage подписки OpenCode Go: окна 5h/неделя/месяц (как в pi-subs-usage) ━━
-        ("GET", "/usage") => {
+        // ━━ расход подписки OpenCode Go: окна 5h/неделя/месяц (как в pi-subs-usage).
+        // Путь /usage занят учётом токенов сессий — квоты живут в /quota ━━
+        ("GET", "/quota") => {
             let service = query_param("service").unwrap_or_default();
             if service != "opencode" {
                 return Some(err(
@@ -1386,11 +1387,11 @@ mod tests {
             ..Default::default()
         };
         // нет ключа — понятная 400 (не silent-mock)
-        let (st, v) = call(&ctx, "GET", "/usage?service=opencode", json!({}));
+        let (st, v) = call(&ctx, "GET", "/quota?service=opencode", json!({}));
         assert_eq!(st, 400);
         assert!(v["error"].as_str().unwrap().contains("OPENCODE_API_KEY"));
         // другой сервис пока не поддерживается
-        let (st, _) = call(&ctx, "GET", "/usage?service=google", json!({}));
+        let (st, _) = call(&ctx, "GET", "/quota?service=google", json!({}));
         assert_eq!(st, 400);
         let _ = std::fs::remove_dir_all(&ws);
     }
