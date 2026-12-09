@@ -995,7 +995,6 @@ mod tests {
         assert!(d.ends_with(".sint-os/workspace"), "дефолт в домашнем каталоге: {}", d.display());
     }
 
-    use super::*;
     use serde_json::json;
 
     /// Уникальный tmp-workspace: тесты параллельны, общие папки вызывали

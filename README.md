@@ -120,7 +120,7 @@ SINT-OS — агентский харнесс уровня Pi/Hermes **с пол
 | **Claude Pro/Max** | `~/.claude/.credentials.json` (`claudeAiOauth`) или токен `sk-ant-oat01-…` | `claude://claude-sonnet-4-5` |
 | **ChatGPT Plus/Pro** | `~/.codex/auth.json` (`tokens.access_token/refresh_token/account_id`) | `codex://gpt-5-codex` |
 | **Gemini** | ключ AI Studio (`GEMINI_API_KEY` / вставка) | `gemini://gemini-2.5-pro` |
-| **OpenCode** | `~/.local/share/opencode/auth.json` | перенос ключей anthropic/openai/google |
+| **OpenCode** | `~/.local/share/opencode/auth.json` | перенос ключей anthropic/openai/google + openai-совместимых (openrouter, groq, mistral, deepseek, xai, together) — по записи на провайдера |
 
 - Claude: `Authorization: Bearer` + обязательный для OAuth beta-флаг
   `oauth-2025-04-20`; на macOS Claude Code держит токен в Keychain — файл не
@@ -171,6 +171,7 @@ sint serve --vault demo-vault --workspace ws \
 #        провайдера из GUI, применяются без перезапуска (.sint/keys.env, 600)
 #   POST /api/v1/keys {"plan":free|pro|team} · DELETE /api/v1/keys?key=…
 #   POST /api/v1/connections {service, token, account_id} — подписка вручную
+#   любая openai-совместимая платформа: openai://модель@base?env=ИМЯ_КЛЮЧА
 #   POST /api/v1/connections/import {service} — импорт учётки из CLI
 #   POST /api/v1/connections/refresh {id} · DELETE /api/v1/connections?id=…
 
@@ -366,7 +367,7 @@ account from a CLI tool you already use, or accepts a pasted token. Window
 | **Claude Pro/Max** | `~/.claude/.credentials.json` (`claudeAiOauth`) or a `sk-ant-oat01-…` token | `claude://claude-sonnet-4-5` |
 | **ChatGPT Plus/Pro** | `~/.codex/auth.json` (`tokens.access_token/refresh_token/account_id`) | `codex://gpt-5-codex` |
 | **Gemini** | AI Studio key (`GEMINI_API_KEY` / paste) | `gemini://gemini-2.5-pro` |
-| **OpenCode** | `~/.local/share/opencode/auth.json` | imports anthropic/openai/google keys |
+| **OpenCode** | `~/.local/share/opencode/auth.json` | imports anthropic/openai/google keys + OpenAI-compatible ones (openrouter, groq, mistral, deepseek, xai, together) — one record per provider |
 
 - Claude: `Authorization: Bearer` plus the OAuth-mandatory beta flag
   `oauth-2025-04-20`; on macOS Claude Code keeps tokens in the Keychain (no
@@ -416,6 +417,7 @@ sint serve --vault demo-vault --workspace ws \
 #        from the GUI, applied without a restart (.sint/keys.env, mode 600)
 #   POST /api/v1/keys {"plan":free|pro|team} · DELETE /api/v1/keys?key=…
 #   POST /api/v1/connections {service, token, account_id} — manual subscription
+#   any OpenAI-compatible platform: openai://model@base?env=KEY_ENV_NAME
 #   POST /api/v1/connections/import {service} — import from a CLI account
 #   POST /api/v1/connections/refresh {id} · DELETE /api/v1/connections?id=…
 

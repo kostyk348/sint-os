@@ -598,8 +598,11 @@ function focusWin(w) {
   // холст: окно далеко за кадром — привезти в вид
   if (!w.state.max) {
     const vp = viewportWorldRect(), st = w.state;
-    const outside = st.x + st.w < vp.x + 40 || st.x > vp.x + vp.w - 40 ||
-                    st.y + st.h < vp.y + 40 || st.y > vp.y + vp.h - 40;
+    // Полностью вне кадра — только тогда двигаем камеру. Частично видимое
+    // окно при клике сдвигать нельзя: вид уезжает из-под курсора и окно
+    // «убегает» (настройки дёргались при каждом клике по краю).
+    const outside = st.x + st.w < vp.x || st.x > vp.x + vp.w ||
+                    st.y + st.h < vp.y || st.y > vp.y + vp.h;
     if (outside) bringIntoView(w);
   }
 }
@@ -1622,7 +1625,7 @@ const CONN_SERVICES = [
   { id: 'claude',   title: 'Claude Pro/Max',           spec: 'claude://claude-sonnet-4-5',  desc: 'OAuth-токен учётки Claude Code → Messages API с beta-флагом подписки' },
   { id: 'chatgpt',  title: 'ChatGPT Plus/Pro (Codex)', spec: 'codex://gpt-5-codex',          desc: 'Codex-бэкенд Responses API, авто-обновление токена по refresh_token' },
   { id: 'gemini',   title: 'Gemini (AI Studio)',        spec: 'gemini://gemini-2.5-pro',      desc: 'ключ AI Studio через официальный OpenAI-совместимый эндпоинт' },
-  { id: 'opencode', title: 'OpenCode (перенос ключей)', spec: '— по содержимому auth.json',   desc: 'перенос ключей anthropic/openai/google из auth.json OpenCode' },
+  { id: 'opencode', title: 'OpenCode (перенос ключей)', spec: '— по содержимому auth.json',   desc: 'перенос ключей из auth.json: anthropic/openai/google + openai-совместимые (openrouter, groq, mistral, deepseek, xai, together)' },
 ];
 
 function openConnectionsWindow() {
@@ -1642,7 +1645,8 @@ async function renderConnections(w) {
   catch (e) { list.innerHTML = ''; list.appendChild(el('div', 'empty', 'Подключения недоступны: ' + e.message)); return; }
   list.innerHTML = '';
   const byService = {};
-  (d.connections || []).forEach(c => { byService[c.service] = c; });
+  const ocConns = [];
+  (d.connections || []).forEach(c => { byService[c.service] = c; if (c.service === 'opencode') ocConns.push(c); });
   const bySource = {};
   (d.sources || []).forEach(s => { bySource[s.service] = s; });
 
@@ -1665,6 +1669,11 @@ async function renderConnections(w) {
       </div>
       <div class="hint" style="margin-top:4px">${esc(svc.desc)}</div>
       ${on ? `<div class="hint" style="margin-top:4px">${esc(conn.label || '')}</div>` : ''}
+      ${svc.id === 'opencode' && ocConns.length ? ocConns.map(c => `
+        <div class="hint" style="margin-top:4px">· ${esc(c.label || '')} → <b class="mono" style="color:var(--fg)">${esc(c.spec)}</b>
+          <button class="btn" style="padding:1px 8px;font-size:11px;margin-left:6px" data-act="off" data-id="${esc(c.id)}">отключить</button></div>`).join('') : ''}
+      ${(d.available_specs || []).filter(s => s.spec.includes('?env=')).length && svc.id === 'opencode' ? `
+        <div class="hint" style="margin-top:4px">ключи openai-совместимых: ${(d.available_specs || []).filter(s => s.spec.includes('?env=')).map(s => `<span class="mono" title="${esc(s.source)}">${esc(s.spec)}</span>`).join(' · ')}</div>` : ''}
       ${src && src.path ? `<div class="hint" style="margin-top:4px">источник: <span class="mono">${esc(src.path)}</span>
         ${src.found ? '<span style="color:#3fb950">· файл найден</span>' : '· не найдено'}
         ${src.note ? ' — ' + esc(src.note) : ''}</div>` : ''}
