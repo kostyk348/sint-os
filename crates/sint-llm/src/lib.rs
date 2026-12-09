@@ -330,6 +330,19 @@ pub fn provider_from_spec(spec: &str) -> Result<Box<dyn Provider>, LlmError> {
 }
 
 /// Как `provider_from_spec`, но с настраиваемым доступом к окружению (для тестов).
+/// Отрезать суффикс `?env=NAME` от базы спеки: имя переменной окружения
+/// с ключом (openai-совместимые агрегаторы — openrouter, groq, mistral…).
+/// Вернуть (база без суффикса, имя переменной).
+fn split_env_suffix(base: Option<String>) -> (Option<String>, Option<String>) {
+    match base {
+        Some(b) => match b.split_once("?env=") {
+            Some((b2, e)) => (Some(b2.to_string()), Some(e.to_string())),
+            None => (Some(b), None),
+        },
+        None => (None, None),
+    }
+}
+
 pub fn provider_from_spec_with_env(
     spec: &str,
     env: &dyn Fn(&str) -> Option<String>,
@@ -355,7 +368,9 @@ pub fn provider_from_spec_with_env(
             }
         }
         "openai" => {
-            let key = env("OPENAI_API_KEY").ok_or_else(|| LlmError::NoKey("OPENAI_API_KEY".into()))?;
+            let (base, env_name) = split_env_suffix(base);
+            let env_name = env_name.unwrap_or_else(|| "OPENAI_API_KEY".into());
+            let key = env(&env_name).ok_or_else(|| LlmError::NoKey(env_name.clone()))?;
             Ok(Box::new(OpenAiProvider::new(
                 base.unwrap_or_else(|| "https://api.openai.com/v1".into()),
                 Some(key),
@@ -404,10 +419,11 @@ pub fn provider_from_spec_with_env(
             )))
         }
         "local" => {
+            let (base, env_name) = split_env_suffix(base);
             let base = base
-                .clone()
                 .ok_or_else(|| LlmError::Parse("local:// требует base: local://model@http://…".into()))?;
-            Ok(Box::new(OpenAiProvider::new(base, env("OPENAI_API_KEY"), model)))
+            let key = env(env_name.as_deref().unwrap_or("OPENAI_API_KEY"));
+            Ok(Box::new(OpenAiProvider::new(base, key, model)))
         }
         other => Err(LlmError::Parse(format!(
             "неизвестная схема провайдера: {other} (openai|anthropic|claude|codex|gemini|local|mock)"
@@ -418,6 +434,30 @@ pub fn provider_from_spec_with_env(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn openai_spec_with_env_suffix() {
+        // openai-совместимый агрегатор: ключ из нестандартной переменной
+        let seen = std::cell::RefCell::new(Vec::new());
+        let env = |n: &str| {
+            seen.borrow_mut().push(n.to_string());
+            if n == "OPENROUTER_API_KEY" { Some("sk-or-key".into()) } else { None }
+        };
+        let p = provider_from_spec_with_env(
+            "openai://openrouter/auto@https://openrouter.ai/api/v1?env=OPENROUTER_API_KEY",
+            &env,
+        )
+        .expect("спека с ?env= должна строиться");
+        assert_eq!(p.name(), "openai");
+        assert_eq!(p.model(), "openrouter/auto");
+        assert!(seen.borrow().contains(&"OPENROUTER_API_KEY".to_string()));
+        // обычная спека без суффикса — прежняя переменная
+        let p2 = provider_from_spec_with_env("openai://gpt-4o-mini", &|n| {
+            (n == "OPENAI_API_KEY").then(|| "sk-oai".into())
+        })
+        .expect("спека без ?env= работает как раньше");
+        assert_eq!(p2.model(), "gpt-4o-mini");
+    }
 
     #[test]
     fn sse_lines() {
