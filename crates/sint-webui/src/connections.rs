@@ -954,12 +954,12 @@ mod tests {
         assert!(!g2.refreshable);
         assert!(ks.get("GOOGLE_OAUTH_REFRESH_TOKEN").is_none());
         assert!(connect_manual(&ctx, "opencode", "  ", "").is_err());
-        // повторное подключение заменяет предыдущее, disconnect чистит ключи
+        // Повторное подключение ЗАМЕНЯЕТ запись того же сервиса (старая
+        // удаляется вместе с ключами) — disconnect по старому id не нужен.
         let oc2 = connect_manual(&ctx, "opencode", "oc-manual-key-456", "").unwrap();
         assert_eq!(ks.get("OPENCODE_API_KEY").as_deref(), Some("oc-manual-key-456"));
         disconnect(&ctx, &oc2.id).unwrap();
         assert_eq!(ks.get("OPENCODE_API_KEY"), None);
-        disconnect(&ctx, &g.id).unwrap();
         disconnect(&ctx, &g2.id).unwrap();
         assert_eq!(ks.get("GOOGLE_OAUTH_ACCESS_TOKEN"), None);
     }
