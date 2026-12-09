@@ -511,7 +511,53 @@ pub fn connect_manual(ctx: &ServeCtx, service: &str, token: &str, account_id: &s
                 created: now_ms(),
             }
         }
-        other => return Err(format!("неизвестный сервис: {other} (claude|chatgpt|gemini)")),
+        "opencode" => {
+            // Ключ Go/Zen (personal API key из Console или oauth access):
+            // спека задаётся ЯВНО, чтобы effective не зависел от auto-chain.
+            ks.set("OPENCODE_API_KEY", token).map_err(|e| e.to_string())?;
+            Connection {
+                id: new_conn_id("opencode"),
+                service: "opencode".into(),
+                label: "ключ OpenCode Go/Zen (вставлен вручную)".into(),
+                subscription: "go".into(),
+                spec: "zen://gpt-5.3-codex".into(),
+                refreshable: false,
+                expires_at: None,
+                keys_written: vec!["OPENCODE_API_KEY".into()],
+                created: now_ms(),
+            }
+        }
+        "google" => {
+            // Формат пары "access|refresh" — как у chatgpt; один access тоже
+            // принимается (без авто-refresh).
+            let (access, refresh) = match body_refresh_hint(token) {
+                Some(rt) => {
+                    let (a, _) = token.split_once('|').unwrap_or((token, ""));
+                    (a.trim().to_string(), Some(rt))
+                }
+                None => (token.to_string(), None),
+            };
+            ks.set("GOOGLE_OAUTH_ACCESS_TOKEN", &access).map_err(|e| e.to_string())?;
+            let mut keys = vec!["GOOGLE_OAUTH_ACCESS_TOKEN".to_string()];
+            let mut refreshable = false;
+            if let Some(rt) = refresh.filter(|t| !t.is_empty()) {
+                ks.set("GOOGLE_OAUTH_REFRESH_TOKEN", &rt).map_err(|e| e.to_string())?;
+                keys.push("GOOGLE_OAUTH_REFRESH_TOKEN".to_string());
+                refreshable = true;
+            }
+            Connection {
+                id: new_conn_id("google"),
+                service: "google".into(),
+                label: "Google-токен (вставлен вручную)".into(),
+                subscription: "code assist".into(),
+                spec: "google://gemini-2.5-pro".into(),
+                refreshable,
+                expires_at: None,
+                keys_written: keys,
+                created: now_ms(),
+            }
+        }
+        other => return Err(format!("неизвестный сервис: {other} (claude|chatgpt|gemini|opencode|google)")),
     };
     store.connections.retain(|c| c.service != service);
     store.connections.push(conn.clone());
@@ -884,6 +930,38 @@ mod tests {
         if let Some(h) = old_home {
             std::env::set_var("HOME", h);
         }
+    }
+
+    #[test]
+    fn manual_opencode_google_connect() {
+        let hd = tmp_home("manual-og");
+        let (ctx, _s) = ctx_with(&hd.0);
+        let ks = KeyStore { path: Some(ctx.keystore.clone().unwrap()) };
+        // OpenCode Go: ключ → OPENCODE_API_KEY + ЯВНАЯ спека zen://
+        // (effective не должен оставаться mock://demo ни на одной версии).
+        let oc = connect_manual(&ctx, "opencode", "oc-manual-key-123", "").unwrap();
+        assert_eq!(oc.spec, "zen://gpt-5.3-codex");
+        assert!(oc.subscription.contains("go"));
+        assert_eq!(ks.get("OPENCODE_API_KEY").as_deref(), Some("oc-manual-key-123"));
+        // Google: пара "access|refresh" → оба ключа + refreshable
+        let g = connect_manual(&ctx, "google", "gac-manual-123|grt-manual-456", "").unwrap();
+        assert_eq!(g.spec, "google://gemini-2.5-pro");
+        assert!(g.refreshable);
+        assert_eq!(ks.get("GOOGLE_OAUTH_ACCESS_TOKEN").as_deref(), Some("gac-manual-123"));
+        assert_eq!(ks.get("GOOGLE_OAUTH_REFRESH_TOKEN").as_deref(), Some("grt-manual-456"));
+        // только access — без refresh, честно refreshable: false
+        let g2 = connect_manual(&ctx, "google", "gac-only-789", "").unwrap();
+        assert!(!g2.refreshable);
+        assert!(ks.get("GOOGLE_OAUTH_REFRESH_TOKEN").is_none());
+        assert!(connect_manual(&ctx, "opencode", "  ", "").is_err());
+        // повторное подключение заменяет предыдущее, disconnect чистит ключи
+        let oc2 = connect_manual(&ctx, "opencode", "oc-manual-key-456", "").unwrap();
+        assert_eq!(ks.get("OPENCODE_API_KEY").as_deref(), Some("oc-manual-key-456"));
+        disconnect(&ctx, &oc2.id).unwrap();
+        assert_eq!(ks.get("OPENCODE_API_KEY"), None);
+        disconnect(&ctx, &g.id).unwrap();
+        disconnect(&ctx, &g2.id).unwrap();
+        assert_eq!(ks.get("GOOGLE_OAUTH_ACCESS_TOKEN"), None);
     }
 
     #[test]
