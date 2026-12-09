@@ -1538,6 +1538,8 @@ fn cmd_providers(workspace: &PathBuf) -> i32 {
         ("Claude", "CLAUDE_OAUTH_TOKEN", "claude://claude-sonnet-4-5", "Pro/Max: импорт из Claude Code"),
         ("ChatGPT", "CHATGPT_ACCESS_TOKEN", "codex://gpt-5-codex", "Plus/Pro: импорт из Codex CLI"),
         ("Gemini", "GEMINI_API_KEY", "gemini://gemini-2.5-pro", "AI Studio: ключ/вставка"),
+        ("OpenCode", "OPENCODE_API_KEY", "zen://gpt-5.3-codex", "Go/Zen: импорт из opencode auth.json"),
+        ("Google", "GOOGLE_OAUTH_ACCESS_TOKEN", "google://gemini-2.5-pro", "gemini-cli OAuth: Code Assist"),
     ] {
         let state = match ks.get(env) {
             Some(_) => "подключено ✓",

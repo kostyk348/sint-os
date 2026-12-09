@@ -52,7 +52,7 @@ impl AnthropicProvider {
         }
     }
 
-    fn headers(&self) -> Vec<(String, String)> {
+    pub(crate) fn headers(&self) -> Vec<(String, String)> {
         let mut h = vec![
             ("Content-Type".to_string(), "application/json".to_string()),
             ("anthropic-version".to_string(), "2023-06-01".to_string()),

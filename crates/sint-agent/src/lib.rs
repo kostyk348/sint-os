@@ -206,7 +206,7 @@ impl Agent {
         registry: ToolRegistry,
         contract: Option<Contract>,
     ) -> Result<Agent, AgentError> {
-        let provider = factory();
+        let mut provider = factory();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -221,6 +221,8 @@ impl Agent {
             tokens: 0,
             messages: Vec::new(),
         };
+        // Стабильный id разговора — провайдерам типа x-opencode-session.
+        provider.set_session(&id);
         Self::assemble(cfg, factory, provider, registry, contract, session, true)
     }
 
@@ -285,7 +287,8 @@ impl Agent {
             }
         }
         // Модель/провайдер сессии могут смениться при resume — фиксируем факт.
-        let provider = factory();
+        let mut provider = factory();
+        provider.set_session(session_id);
         if session.model.is_empty() {
             session.model = provider.model().to_string();
             session.provider = provider.name().to_string();

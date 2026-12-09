@@ -123,7 +123,8 @@ pub fn import_sources(ctx: &ServeCtx) -> Vec<ImportSource> {
     let check = |p: &Path| p.exists();
     let claude_path = home.clone().map(|h| h.join(".claude").join(".credentials.json"));
     let codex_path = home.clone().map(|h| h.join(".codex").join("auth.json"));
-    let opencode_path = home.map(|h| h.join(".local/share/opencode").join("auth.json"));
+    let opencode_path = home.clone().map(|h| h.join(".local/share/opencode").join("auth.json"));
+    let google_path = home.clone().map(|h| h.join(".gemini").join("oauth_creds.json"));
     let ks = KeyStore { path: ctx.keystore.clone() };
     let gemini_set = ks.get("GEMINI_API_KEY").is_some() || std::env::var("GEMINI_API_KEY").ok().filter(|k| !k.is_empty()).is_some();
     vec![
@@ -153,7 +154,14 @@ pub fn import_sources(ctx: &ServeCtx) -> Vec<ImportSource> {
             title: "Gemini API (AI Studio)",
             path: "GEMINI_API_KEY (env или вставка)".into(),
             found: gemini_set,
-            note: "Google-аккаунт (gemini-cli OAuth) не поддерживается: нужен ключ AI Studio",
+            note: "ключ AI Studio; Google-аккаунт — отдельный источник «Google» ниже",
+        },
+        ImportSource {
+            service: "google",
+            title: "Google (gemini-cli OAuth — подписка)",
+            path: google_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+            found: google_path.as_ref().map(|p| check(p)).unwrap_or(false),
+            note: "учётка Google из gemini-cli → Code Assist API; авто-refresh по refresh_token",
         },
     ]
 }
@@ -307,6 +315,24 @@ pub fn import_from_cli(ctx: &ServeCtx, service: &str) -> Result<Connection, Stri
                     if key.is_empty() {
                         continue;
                     }
+                    // Go/Zen: провайдер "opencode" — api-ключ или oauth access,
+                    // оба работают как Bearer на inference/go (если 401 —
+                    // создайте ключ в Console: opencode.ai/console).
+                    if matches!(provider.as_str(), "opencode" | "opencode-go" | "opencode-zen") {
+                        ks.set("OPENCODE_API_KEY", key).map_err(|e| e.to_string())?;
+                        records.push(Connection {
+                            id: new_conn_id("opencode"),
+                            service: "opencode".into(),
+                            label: format!("opencode: {provider} (Go/Zen)"),
+                            subscription: "go".into(),
+                            spec: "zen://gpt-5.3-codex".into(),
+                            refreshable: false,
+                            expires_at: None,
+                            keys_written: vec!["OPENCODE_API_KEY".into()],
+                            created: now_ms(),
+                        });
+                        continue;
+                    }
                     let native: Option<(&str, &str)> = match provider.as_str() {
                         "anthropic" => Some(("ANTHROPIC_API_KEY", "anthropic://claude-sonnet-4-5")),
                         "openai" => Some(("OPENAI_API_KEY", "openai://gpt-4o-mini")),
@@ -356,7 +382,36 @@ pub fn import_from_cli(ctx: &ServeCtx, service: &str) -> Result<Connection, Stri
             }
             records
         }
-        other => return Err(format!("неизвестный сервис импорта: {other} (claude|chatgpt|opencode)")),
+        "google" => {
+            let path = home.join(".gemini").join("oauth_creds.json");
+            let text = std::fs::read_to_string(&path)
+                .map_err(|_| format!("нет файла {}: выполните вход в gemini-cli (Google) или вставьте токен вручную", path.display()))?;
+            let v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            let access = v["access_token"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("в {} нет access_token", path.display()))?;
+            ks.set("GOOGLE_OAUTH_ACCESS_TOKEN", access).map_err(|e| e.to_string())?;
+            let mut keys = vec!["GOOGLE_OAUTH_ACCESS_TOKEN".to_string()];
+            let mut refreshable = false;
+            if let Some(rt) = v["refresh_token"].as_str().filter(|s| !s.is_empty()) {
+                ks.set("GOOGLE_OAUTH_REFRESH_TOKEN", rt).map_err(|e| e.to_string())?;
+                keys.push("GOOGLE_OAUTH_REFRESH_TOKEN".to_string());
+                refreshable = true;
+            }
+            vec![Connection {
+                id: new_conn_id("google"),
+                service: "google".into(),
+                label: format!("импорт из {} (Google-аккаунт)", path.display()),
+                subscription: "code assist".into(),
+                spec: "google://gemini-2.5-pro".into(),
+                refreshable,
+                expires_at: v["expiry_date"].as_u64(),
+                keys_written: keys,
+                created: now_ms(),
+            }]
+        }
+        other => return Err(format!("неизвестный сервис импорта: {other} (claude|chatgpt|opencode|google)")),
     };
     // Не плодим дубликаты: прежние записи этого сервиса (для opencode — все
     // его провайдеры) отключаются — их ключи вычищаются из keys.env.
@@ -489,6 +544,21 @@ pub fn refresh(ctx: &ServeCtx, id: &str) -> Result<Connection, String> {
         ));
     }
     match conn.service.as_str() {
+        "google" => {
+            let ks = KeyStore { path: ctx.keystore.clone() };
+            let rt = ks
+                .get("GOOGLE_OAUTH_REFRESH_TOKEN")
+                .filter(|t| !t.is_empty())
+                .ok_or("нет GOOGLE_OAUTH_REFRESH_TOKEN в keys.env")?;
+            let (access, new_rt) = sint_llm::gemini::refresh_google(&rt)
+                .map_err(|e| format!("запрос обновления токена: {e}"))?;
+            let ksw = KeyStore { path: ctx.keystore.clone() };
+            ksw.set("GOOGLE_OAUTH_ACCESS_TOKEN", &access).map_err(|e| e.to_string())?;
+            if let Some(nr) = new_rt {
+                let _ = ksw.set("GOOGLE_OAUTH_REFRESH_TOKEN", &nr);
+            }
+            Ok(conn)
+        }
         "chatgpt" => {
             let ks = KeyStore { path: ctx.keystore.clone() };
             let rt = ks
@@ -590,6 +660,12 @@ pub fn available_specs(ctx: &ServeCtx) -> Vec<Value> {
     }
     if has("GEMINI_API_KEY") {
         out.push(json!({"spec": "gemini://gemini-2.5-pro", "source": "ключ Gemini AI Studio"}));
+    }
+    if has("OPENCODE_API_KEY") {
+        out.push(json!({"spec": "zen://gpt-5.3-codex", "source": "подписка OpenCode Go/Zen"}));
+    }
+    if has("GOOGLE_OAUTH_ACCESS_TOKEN") {
+        out.push(json!({"spec": "google://gemini-2.5-pro", "source": "подписка Google (Code Assist)"}));
     }
     for (id, env_name, base, model) in OAI_COMPAT {
         if has(env_name) {
