@@ -215,6 +215,16 @@ button { cursor: pointer; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .chip-x { background: var(--surface2); border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; font-size: 11px; color: var(--fg); cursor: pointer; }
 .chip-x:hover { border-color: var(--accent); color: var(--accent); }
+/* дизайн-мод: чтение SKILL.md */
+.md-doc { max-width: 74ch; margin: 0 auto; line-height: 1.55; font-size: 13px; }
+.md-doc p { margin: 6px 0; }
+.md-doc ul, .md-doc ol { margin: 6px 0; padding-left: 20px; }
+.md-doc h2, .md-doc h3, .md-doc h4, .md-doc h5 { margin: 12px 0 4px; font-size: 14px; border-bottom: 1px solid var(--border); padding-bottom: 3px; }
+.md-doc code { background: rgba(127,127,127,.18); border-radius: 4px; padding: 1px 4px; font-size: .92em; }
+.md-doc .md-code { background: rgba(0,0,0,.35); border-radius: 6px; padding: 8px 10px; overflow-x: auto; font-size: 12px; margin: 8px 0; white-space: pre; }
+.md-doc .md-lang { display: block; color: var(--dim); font-size: 10px; margin-bottom: 4px; }
+.md-doc a { color: var(--accent); }
+.skill-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 12px; }
 @keyframes blink { 50% { opacity: 0; } }
 .evline { align-self: stretch; font-family: var(--mono); font-size: 11px; color: var(--fg-faint);
   display: flex; gap: 8px; align-items: baseline; }
@@ -928,7 +938,10 @@ function openChat(opts) {
       });
       const ta = $('textarea', w.el);
       const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; };
-      ta.addEventListener('input', grow);
+      ta.addEventListener('input', () => {
+        grow();
+        try { localStorage.setItem('sint-draft', ta.value); } catch {}
+      });
       ta.addEventListener('keydown', e => {
         if (e.isComposing || e.keyCode === 229) return;
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); sendChat(w); }
@@ -1020,11 +1033,39 @@ function openChat(opts) {
         $('.chat-log', w.el).innerHTML = '<div class="empty">Сессия сброшена — введите новую задачу.</div>';
       });
       if (opts.session) { w.el.dataset.session = opts.session; $('.sub', w.el).textContent = 'сессия ' + opts.session; }
-      if (opts.autosend) ta.value = opts.autosend;
-      if (opts.autosend) sendChat(w);
+      // черновик ввода живёт между окнами и перезагрузками
+      try { ta.value = localStorage.getItem('sint-draft') || ''; } catch {}
+      grow();
+      (async () => {
+        // resume: сначала рисуем историю, потом автозапуск задачи
+        if (opts.session) await loadHistory(w, opts.session);
+        if (opts.autosend) sendChat(w);
+      })();
     },
   });
   return w;
+}
+
+/* копирование в буфер с fallback: clipboard API → скрытая textarea +
+   execCommand (Tauri/headless не всегда дают clipboard.writeText) */
+function fallbackCopy(s) {
+  const ta = document.createElement('textarea');
+  ta.value = s;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand('copy'); } catch {}
+  ta.remove();
+}
+function copyText(s, okMsg) {
+  const done = () => toast(okMsg || 'Скопировано', 'ok');
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(s).then(done).catch(() => { fallbackCopy(s); done(); });
+  } else {
+    fallbackCopy(s);
+    done();
+  }
 }
 
 /* мини-markdown для финальных ответов: escape-first (XSS-safe), затем
@@ -1090,11 +1131,15 @@ function chatEvline(w, tag, cls, text) {
   const pre = el('pre', null, text);
   b.appendChild(pre);
   n.append(t, b);
+  // QoL: двойной клик — вся строка в буфер (выделение текста не мешает)
+  n.title = 'двойной клик — скопировать строку';
+  n.addEventListener('dblclick', () => copyText(pre.textContent, 'Скопировано'));
   chatAppendLog(w, n);
   return pre;
 }
 function chatMsg(w, kind, text) {
   const n = el('div', 'msg ' + kind, text);
+  n.title = new Date().toLocaleTimeString();
   chatAppendLog(w, n);
   return n;
 }
@@ -1105,6 +1150,7 @@ async function sendChat(w) {
   if (!task || w.el.dataset.busy === '1') return;
   ta.value = '';
   ta.style.height = '';
+  try { localStorage.setItem('sint-draft', ''); } catch {}
   w.el.dataset.busy = '1';
   const send = $('[data-act=send]', w.el), stop = $('[data-act=stop]', w.el);
   send.disabled = true;
@@ -1235,6 +1281,46 @@ async function sendChat(w) {
     w.ac = null;
     ta.focus();
   }
+}
+
+/* восстановление истории сессии в чат (resume): события JSONL → лог.
+   Пузыри юзера/бота рендерятся мини-markdown, тулы — компактные строки,
+   итог ставит ходы/токены в футер */
+async function loadHistory(w, sessionId) {
+  let evs;
+  try { ({ events: evs } = await API.get('/api/v1/sessions/get?id=' + encodeURIComponent(sessionId))); }
+  catch (e) { return; }
+  const cap = 400;
+  const rest = evs.length > cap ? evs.slice(-cap) : evs;
+  const log = $('.chat-log', w.el);
+  log.innerHTML = '';
+  let shown = 0;
+  for (const v of rest) {
+    if (v.t === 'msg' && v.message) {
+      const role = v.message.role, c = v.message.content || '';
+      if (role === 'user' && c.trim()) { chatMsg(w, 'user', c); shown++; }
+      else if (role === 'assistant' && c.trim()) {
+        const m = chatMsg(w, 'assistant', c);
+        m.classList.add('md');
+        m.innerHTML = mdToHtml(c);
+        shown++;
+      } else if (role === 'tool') {
+        chatEvline(w, 'tool', 'tool', (v.message.name || '') + ' → ' + String(c).slice(0, 200));
+      }
+    } else if (v.t === 'skill') {
+      chatEvline(w, 'навык', 'skill', v.name + ' (инъекция ' + (v.injected_tokens || 0) + ' ток.)');
+    } else if (v.t === 'final') {
+      const foot = q => $('[data-f="' + q + '"]', w.el);
+      foot('turns').textContent = 'ходы: ' + (v.turns || 0);
+      foot('tokens').textContent = 'токены: ' + fmtTok(v.tokens || 0) + (v.done ? '' : ' · не завершена');
+      chatEvline(w, 'итог', v.done ? 'skill' : 'err',
+        'восстановлено: done=' + v.done + ' · ' + (v.turns || 0) + ' ходов');
+      shown++;
+    }
+  }
+  if (shown) chatAppendLog(w, el('div', 'hint', '— история сессии восстановлена (' + shown + ' сообщ.) —'));
+  else log.innerHTML = '<div class="empty">Задача агенту — внизу. Стриминг: ходы, инструменты, навыки.</div>';
+  log.scrollTop = log.scrollHeight;
 }
 
 /* ═══════════════ Боты ═══════════════ */
@@ -1441,7 +1527,9 @@ function paintSessions(w) {
     tbl.innerHTML = `<thead><tr><th>Сессия</th><th>Ходы</th><th>Сообщ.</th><th class="num">Токены</th><th>Провайдер</th><th>Создана</th><th>Статус</th><th style="width:190px"></th></tr></thead>`;
     const tb = el('tbody');
     sessions.forEach(s => {
-      const tr = el('tr');
+      const tr = el('tr', 'rowbtn');
+      tr.title = 'двойной клик — продолжить сессию';
+      tr.addEventListener('dblclick', () => openChat({ session: s.id }));
       tr.innerHTML = `
         <td class="mono">${esc(s.id)}</td>
         <td class="num">${s.turns}</td><td class="num">${s.messages}</td><td class="num" title="${s.tokens}">${fmtTok(s.tokens)}</td>
@@ -1656,7 +1744,9 @@ function paintSkills(w) {
     tbl.innerHTML = `<thead><tr><th>Навык</th><th>Триггеры</th><th class="num">v</th><th class="num">✓/✗</th><th>Инструменты</th><th>Вкл</th></tr></thead>`;
     const tb = el('tbody');
     skills.forEach(s => {
-      const tr = el('tr');
+      const tr = el('tr', 'rowbtn');
+      tr.title = 'клик — просмотр навыка';
+      tr.addEventListener('click', () => openSkillView(s.name));
       tr.innerHTML = `<td><b>${esc(s.name)}</b><div class="dim" style="font-size:11px">${esc(s.description || '')}</div></td>
         <td class="mono dim">${esc((s.triggers || []).join(' · '))}</td>
         <td class="num">${s.version}</td>
@@ -1664,6 +1754,9 @@ function paintSkills(w) {
         <td class="mono dim">${esc((s.tools || []).join(' '))}</td>
         <td><label style="cursor:pointer;display:inline-flex;gap:5px;align-items:center">
           <input type="checkbox" ${s.enabled ? 'checked' : ''}> <span class="hint">вкл</span></label></td>`;
+      // тумблер не должен триггерить открытие просмотра
+      $('input', tr).addEventListener('click', e => e.stopPropagation());
+      $('input', tr).parentElement.addEventListener('click', e => e.stopPropagation());
       $('input', tr).addEventListener('change', async e => {
         try {
           await API.post('/api/v1/skills', { name: s.name, enabled: e.target.checked });
@@ -1677,6 +1770,32 @@ function paintSkills(w) {
     $('[data-region=hint]', w.el).textContent = all.length === skills.length
       ? skills.length + ' навыков'
       : skills.length + ' из ' + all.length + ' навыков';
+}
+
+/* просмотр навыка («дизайн-мод»): метаданные + рецепт SKILL.md, рендер
+   тем же мини-markdown, что и ответы агента */
+async function openSkillView(name) {
+  let s;
+  try { s = await API.get('/api/v1/skills/get?name=' + encodeURIComponent(name)); }
+  catch (e) { toast(e.message, 'err'); return; }
+  createWindow({
+    id: 'skill-view', title: 'Навык · ' + s.name, sub: 'SKILL.md · рецепт инъекции', w: 660, h: 560,
+    html: `<div class="pane"><div class="pane-scroll"><div class="md-doc" data-region="doc"></div></div></div>`,
+  });
+  const doc = $('[data-region=doc]');
+  if (!doc) return;
+  const meta = el('div', 'skill-meta');
+  meta.innerHTML = `<span class="badge ${s.enabled ? 'ok' : ''}">${s.enabled ? 'вкл' : 'выкл'}</span>
+    <span class="badge">v${s.version}</span>
+    <span class="badge">${s.uses || 0} запусков · ${s.ok || 0}✓ / ${s.fail || 0}✗</span>
+    ${(s.tools || []).length ? '<span class="badge">инструменты: ' + esc(s.tools.join(', ')) + '</span>' : ''}
+    ${(s.triggers || []).length ? '<div class="hint" style="flex-basis:100%">триггеры: ' + esc(s.triggers.join(' · ')) + '</div>' : ''}
+    ${s.description ? '<div class="hint" style="flex-basis:100%">' + esc(s.description) + '</div>' : ''}`;
+  const body = el('div');
+  body.innerHTML = s.instructions && s.instructions.trim()
+    ? mdToHtml(s.instructions)
+    : '<div class="hint">Навык без рецепта (instructions пуст).</div>';
+  doc.append(meta, body);
 }
 
 /* ═══════════════ SXP ═══════════════ */
@@ -2232,7 +2351,10 @@ const HOTKEYS = [
   ['F1 · Ctrl+/', 'эта справка'],
   ['Esc', 'свернуть сфокусированное окно'],
   ['Enter · Shift+Enter', 'в чате: отправить · перенос строки'],
-  ['■ в чате', 'прервать стриминг'],
+  ['■ в чате', 'прервать стриминг (агент останавливается на сервере)'],
+  ['клик по навыку', 'просмотр SKILL.md (дизайн-мод)'],
+  ['двойной клик evline', 'скопировать строку лога чата'],
+  ['двойной клик сессии', 'продолжить сессию (история грузится в чат)'],
   ['Ctrl+колесо · drag фона', 'зум к курсору · панорама'],
   ['drag · resize', 'прилипание к сетке · Alt — без снапа'],
   ['двойной клик заголовка', 'развернуть окно'],
