@@ -280,6 +280,16 @@ impl CurlTransport {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            // curl.exe — консольный EXE: из GUI-процесса (windows_subsystem =
+            // «windows») каждый вызов открывал чёрное окно консоли. Флаг
+            // CREATE_NO_WINDOW (0x08000000) прячет его; stdout/stderr всё
+            // равно идут через пайпы, вывод не теряется.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
 
         let mut child = cmd
             .spawn()
@@ -358,6 +368,16 @@ impl CurlTransport {
         }
         cmd.arg("-w").arg("\n%{http_code}").arg(url);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            // curl.exe — консольный EXE: из GUI-процесса (windows_subsystem =
+            // «windows») каждый вызов открывал чёрное окно консоли. Флаг
+            // CREATE_NO_WINDOW (0x08000000) прячет его; stdout/stderr всё
+            // равно идут через пайпы, вывод не теряется.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
         let mut child = cmd
             .spawn()
             .map_err(|e| LlmError::Transport(format!("curl недоступен: {e}")))?;
