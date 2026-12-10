@@ -854,6 +854,7 @@ pub fn handle<W: std::io::Write>(
         // ━━ навыки ━━
         ("GET", "/skills") => {
             let dir = skills_dir(ctx);
+            let _ = sint_skills::ensure_defaults(&dir);
             let (skills, issues) = skills_load(&dir);
             Some(ok(json!({
                 "skills": skills.iter().map(|s| json!({
@@ -881,6 +882,7 @@ pub fn handle<W: std::io::Write>(
             // активируется и сколько токенов инъецируется.
             let prompt = query_param("prompt").unwrap_or_default();
             let dir = skills_dir(ctx);
+            let _ = sint_skills::ensure_defaults(&dir);
             let r = SkillsRouter::load(&dir);
             match r.match_prompt(&prompt) {
                 Some(m) => Some(ok(json!({

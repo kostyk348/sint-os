@@ -245,6 +245,45 @@ pub fn remove(dir: &Path, name: &str) -> bool {
     fs::remove_dir_all(dir.join(sanitize_name(name))).is_ok()
 }
 
+/// Стартовые навыки-рецепты: краткие, платформонейтральные, с проверкой
+/// результата и словесным итогом.
+pub fn default_skills() -> Vec<Skill> {
+    let mut py = Skill::new("python-скрипт");
+    py.description = "Написать и запустить Python-скрипт с проверкой вывода".into();
+    py.triggers = vec!["python".into(), "скрипт".into(), "pandas".into()];
+    py.tags = vec!["python".into()];
+    py.instructions = "1) Скажи словами, что будет делать скрипт. 2) Пиши код в файл (workspace или scripts/), а не однострочником в bash. 3) Запусти: python3 файл.py (Windows: py -3 файл.py). 4) При ошибке — прочитай трейс, исправь, перезапусти. 5) Итог словами: что делает, что вывел, где лежит.".into();
+
+    let mut pytest = Skill::new("pytest-fix");
+    pytest.description = "Разобраться в падающих тестах и починить минимально".into();
+    pytest.triggers = vec!["pytest".into(), "тесты".into(), "тест".into()];
+    pytest.tags = vec!["тесты".into()];
+    pytest.instructions = "1) Прогони: pytest -x -q (или cargo test). 2) Прочитай трейс полностью, найди первую реальную причину. 3) Чини минимально правкой кода, а не теста — если тест верный; ослаблять проверки запрещено. 4) Прогони снова до зелёного. 5) Итог словами: причина, что изменил, статус прогона.".into();
+
+    let mut git = Skill::new("git-коммит");
+    git.description = "Оформить чистый коммит с осмысленным сообщением".into();
+    git.triggers = vec!["коммит".into(), "commit".into(), "закоммить".into()];
+    git.tags = vec!["git".into()];
+    git.instructions = "1) Посмотри: git status и git diff --stat — только реальные изменения. 2) Коммить только относящиеся к задаче файлы; без --force и --no-verify. 3) Сообщение по конвенции репо (git log), первая строка — суть. 4) Итог словами: что вошло и хеш коммита.".into();
+
+    vec![py, pytest, git]
+}
+
+/// Засеять стартовые навыки (один раз; существующие и пользовательские не
+/// перезаписываются). Возвращает имена фактически записанных.
+pub fn ensure_defaults(dir: &Path) -> Vec<String> {
+    let mut added = Vec::new();
+    for sk in default_skills() {
+        if skill_path(dir, &sk.name).exists() {
+            continue;
+        }
+        if save(dir, &sk).is_ok() {
+            added.push(sk.name.clone());
+        }
+    }
+    added
+}
+
 // ━━━━━━━━━━━━━━━━ роутер (детерминированный) ━━━━━━━━━━━━━━━━
 
 /// Совпадение роутера.
@@ -766,5 +805,34 @@ mod tests {
         assert!(!kw.contains(&"файл".to_string()));
         assert_eq!(slugify("привет петя покороче"), "привет-петя-покороче");
         assert_eq!(sanitize_name("a b/c!"), "a-b-c");
+    }
+}
+
+#[cfg(test)]
+mod defaults_tests {
+    use super::{ensure_defaults, load_dir, skill_path};
+    use std::fs;
+
+    #[test]
+    fn seeds_once_and_respects_custom() {
+        let t = tempfile::TempDir::new().unwrap();
+        let added = ensure_defaults(t.path());
+        assert_eq!(added.len(), 3, "засеяно 3 навыка");
+        let (skills, issues) = load_dir(t.path());
+        assert!(issues.is_empty(), "issues: {issues:?}");
+        assert_eq!(skills.len(), 3);
+        // повторный вызов — ничего не пишет
+        assert!(ensure_defaults(t.path()).is_empty());
+        // пользовательский навык с тем же именем не затирается
+        fs::write(
+            skill_path(t.path(), "pytest-fix"),
+            "(skill (name \"pytest-fix\") (desc \"custom\") (trigger \"тест\") (tag \"t\") (tools) (instructions \"моё\") (version 9) (enabled true) (stats (uses 0) (ok 0) (fail 0) (tokens 0)))\n",
+        )
+        .unwrap();
+        assert!(ensure_defaults(t.path()).is_empty());
+        let (skills, _) = load_dir(t.path());
+        let custom = skills.iter().find(|s| s.name == "pytest-fix").unwrap();
+        assert_eq!(custom.version, 9);
+        assert_eq!(custom.description, "custom");
     }
 }
