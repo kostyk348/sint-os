@@ -263,6 +263,32 @@ pub fn build_factory(ctx: &ServeCtx) -> Result<ProviderFactory, String> {
 }
 
 /// Фабрика провайдера: спецификация бота переопределяет серверную.
+/// Единая auto-цепочка «первый доступный бэкенд по ключам keystore».
+/// Одна точка правды для /provider (display) и build_factory_for
+/// (рантайм чата): раньше это были две копии, и zen/google доехали
+/// только в display-версию (v1.5.3) — GUI показывал chat_ready:true,
+/// а чат с ключом OpenCode/Google отвечал «нет провайдера».
+pub fn auto_spec(ks: &KeyStore) -> &'static str {
+    let has = |name: &str| ks.get(name).map(|s| !s.trim().is_empty()).unwrap_or(false);
+    if has("OPENAI_API_KEY") {
+        "openai://gpt-4o-mini"
+    } else if has("ANTHROPIC_API_KEY") {
+        "anthropic://claude-sonnet-4-5"
+    } else if has("CLAUDE_OAUTH_TOKEN") {
+        "claude://claude-sonnet-4-5"
+    } else if has("CHATGPT_ACCESS_TOKEN") {
+        "codex://gpt-5-codex"
+    } else if has("GEMINI_API_KEY") {
+        "gemini://gemini-2.5-pro"
+    } else if has("OPENCODE_API_KEY") {
+        "zen://gpt-5.3-codex"
+    } else if has("GOOGLE_OAUTH_ACCESS_TOKEN") {
+        "google://gemini-2.5-pro"
+    } else {
+        "mock://demo"
+    }
+}
+
 pub fn build_factory_for(
     ctx: &ServeCtx,
     bot_spec: Option<&str>,
@@ -284,25 +310,18 @@ pub fn build_factory_for(
     } else if let Some(spec) = &ctx.provider_spec {
         spec.clone()
     } else if ctx.keystore.is_some() {
-        // Нет явной спеки: первый доступный бэкенд — облачные API-ключи,
-        // затем подключённые подписки (Claude/ChatGPT/Gemini), затем отказ.
-        if ks.get("OPENAI_API_KEY").is_some() {
-            "openai://gpt-4o-mini".to_string()
-        } else if ks.get("ANTHROPIC_API_KEY").is_some() {
-            "anthropic://claude-sonnet-4-5".to_string()
-        } else if ks.get("CLAUDE_OAUTH_TOKEN").is_some() {
-            "claude://claude-sonnet-4-5".to_string()
-        } else if ks.get("CHATGPT_ACCESS_TOKEN").is_some() {
-            "codex://gpt-5-codex".to_string()
-        } else if ks.get("GEMINI_API_KEY").is_some() {
-            "gemini://gemini-2.5-pro".to_string()
-        } else {
+        // Нет явной спеки: та же единая auto-цепочка, что и в /provider
+        // (см. auto_spec — до v1.5.5 здесь была урезанная копия без
+        // zen/google, и чат не видел вставленный ключ OpenCode).
+        let s = auto_spec(&ks);
+        if s == "mock://demo" {
             return Err(
                 "нет провайдера: подключите подписку в окне «Подключения» GUI \
                         или задайте модель и ключ в «Настройках»"
                     .into(),
             );
         }
+        s.to_string()
     } else {
         "mock://demo".to_string()
     };
@@ -1096,23 +1115,8 @@ fn provider_status(ctx: &ServeCtx) -> Value {
     let gemini = has("GEMINI_API_KEY");
     let opencode = has("OPENCODE_API_KEY");
     let google = has("GOOGLE_OAUTH_ACCESS_TOKEN");
-    let auto = if openai {
-        "openai://gpt-4o-mini"
-    } else if anthropic {
-        "anthropic://claude-sonnet-4-5"
-    } else if claude {
-        "claude://claude-sonnet-4-5"
-    } else if chatgpt {
-        "codex://gpt-5-codex"
-    } else if gemini {
-        "gemini://gemini-2.5-pro"
-    } else if opencode {
-        "zen://gpt-5.3-codex"
-    } else if google {
-        "google://gemini-2.5-pro"
-    } else {
-        "mock://demo"
-    };
+    // Единая auto-цепочка (была вторая копия этой же if-лестницы).
+    let auto = ks.as_ref().map(|k| auto_spec(k)).unwrap_or("mock://demo");
     json!({
         "workspace": ctx.workspace.as_ref().map(|w| w.display().to_string()),
         "keystore": keystore.as_ref().map(|p| p.display().to_string()),
@@ -1376,6 +1380,65 @@ mod tests {
         // build_factory_for видит ключ → не падает
         assert!(build_factory_for(&ctx, None).is_ok());
         let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn chat_runtime_auto_spec_matches_display() {
+        // Регрессия v1.5.5: рантайм-гейт чата (build_factory_for) обязан
+        // видеть те же подписки, что и display (/provider). До фикса
+        // build_factory_for не знал про OPENCODE_API_KEY/GOOGLE_OAUTH —
+        // чат с вставленным ключом OpenCode отвечал «нет провайдера»,
+        // хотя GUI показывал chat_ready:true и спеку zen://.
+        let ws = tmp_ws();
+        let ctx = ServeCtx {
+            sessions: ws.join(".sint").join("sessions"),
+            workspace: Some(ws.clone()),
+            ..Default::default()
+        };
+        // Ключ OpenCode → чат строит factory по zen://
+        let (st, _) = call(
+            &ctx,
+            "POST",
+            "/provider",
+            json!({"set_keys": {"OPENCODE_API_KEY": "oc-key"}}),
+        );
+        assert_eq!(st, 200);
+        assert!(
+            build_factory_for(&ctx, None).is_ok(),
+            "ключ OpenCode: чат должен работать"
+        );
+        // Ключ Google → тоже
+        let ws2 = tmp_ws();
+        let ctx2 = ServeCtx {
+            sessions: ws2.join(".sint").join("sessions"),
+            workspace: Some(ws2.clone()),
+            ..Default::default()
+        };
+        call(
+            &ctx2,
+            "POST",
+            "/provider",
+            json!({"set_keys": {"GOOGLE_OAUTH_ACCESS_TOKEN": "ya29.e2e"}}),
+        );
+        assert!(
+            build_factory_for(&ctx2, None).is_ok(),
+            "ключ Google: чат должен работать"
+        );
+        // Ни одного ключа → честный отказ, не silent-mock (keystore задан)
+        let ws3 = tmp_ws();
+        let ctx3 = ServeCtx {
+            sessions: ws3.join(".sint").join("sessions"),
+            workspace: Some(ws3.clone()),
+            keystore: Some(ws3.join(".sint").join("keys.env")),
+            ..Default::default()
+        };
+        let e = build_factory_for(&ctx3, None)
+            .err()
+            .expect("пустой keystore — отказ");
+        assert!(e.contains("нет провайдера"), "{e}");
+        let _ = std::fs::remove_dir_all(&ws);
+        let _ = std::fs::remove_dir_all(&ws2);
+        let _ = std::fs::remove_dir_all(&ws3);
     }
 
     #[test]
