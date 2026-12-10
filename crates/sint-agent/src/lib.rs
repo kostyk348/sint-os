@@ -45,6 +45,8 @@ pub struct AgentConfig {
     pub skill_auto_create: bool,
     /// Минимум шагов в транскрипте для авто-создания (борьба с шумом).
     pub skill_min_steps: u32,
+    /// Дистилляция навыка LLM-вызовом после успеха (фолбэк — фабрика).
+    pub skill_distill: bool,
     /// Каталог SXP-реестра (None — внешние инструменты выключены).
     pub sxp_dir: Option<PathBuf>,
     /// Требовать подтверждения на изменяющие инструменты (approval-слой).
@@ -69,6 +71,7 @@ impl AgentConfig {
             skills_dir: Some(workspace.join(".sint").join("skills")),
             skill_auto_create: true,
             skill_min_steps: 2,
+            skill_distill: true,
             sxp_dir: Some(workspace.join(".sint").join("sxp")),
             approve: false,
             max_turns: 24,
@@ -82,7 +85,7 @@ impl AgentConfig {
 }
 
 pub const DEFAULT_SYSTEM_PROMPT_UNIX: &str = r#"Ты — агент SINT-OS, работающий в каталоге проекта (workspace).
-Инструменты: bash, read_file, write_file, edit_file, glob, grep, ls, oracle, done, task.
+Инструменты: bash, read_file, write_file, edit_file, glob, grep, ls, oracle, done, task, skill_create.
 Как работать:
 1. Начни словами: 1–2 предложения — что понял и как будешь решать. Дальше цикл: прочитай (read_file/grep/glob) → измени (edit_file/write_file) → проверь (bash/oracle).
 2. Говори с человеком, а не только вызывай утилиты: коротко поясняй каждый значимый шаг и его результат; серия молчаливых вызовов подряд — плохо. Не выдумывай содержимое файлов и вывод команд: что не проверил — так и скажи.
@@ -92,10 +95,11 @@ pub const DEFAULT_SYSTEM_PROMPT_UNIX: &str = r#"Ты — агент SINT-OS, р�
 6. Для изолированной подзадачи (поиск, разведка) используй task {prompt} — субагент вернёт итог.
 7. Когда задача выполнена и проверена — вызови done {summary}. Это единственный способ завершить работу; сначала кратко скажи словами, что сделано и как проверено — done не заменяет словесный итог.
 8. Если к сессии привязан контракт — вызывай oracle перед done: итог должен быть ORACLE: PASS.
+9. Успешный многошаговый процесс (или путь, найденный после ошибок) — зафиксируй как навык: skill_create {name, description, triggers, instructions}. Тело — уроки, не лог: «Когда применять / Процедура (с рабочими командами) / Подводные камни (что ломалось) / Проверка»; для SXP-инструментов — «SXP-зависимости» с командой подключения сервера. Не фиксируй тривиальное (1–2 шага) и то, что и так есть в контексте.
 Отвечай на языке пользователя; пояснения короткие и по делу, без воды."#;
 
 pub const DEFAULT_SYSTEM_PROMPT_WINDOWS: &str = r#"Ты — агент SINT-OS, работающий в каталоге проекта (workspace) на Windows.
-Инструменты: bash, read_file, write_file, edit_file, glob, grep, ls, oracle, done, task.
+Инструменты: bash, read_file, write_file, edit_file, glob, grep, ls, oracle, done, task, skill_create.
 Важно: инструмент bash исполняет PowerShell (powershell.exe -NoProfile -Command) — пиши PowerShell-синтаксис: Get-ChildItem вместо ls -la, Test-Path вместо test -f, Select-String вместо grep; цепочки команд — через ;.
 Как работать:
 1. Начни словами: 1–2 предложения — что понял и как будешь решать. Дальше цикл: прочитай (read_file/grep/glob) → измени (edit_file/write_file) → проверь (bash/oracle).
@@ -106,6 +110,7 @@ pub const DEFAULT_SYSTEM_PROMPT_WINDOWS: &str = r#"Ты — агент SINT-OS, 
 6. Для изолированной подзадачи (поиск, разведка) используй task {prompt} — субагент вернёт итог.
 7. Когда задача выполнена и проверена — вызови done {summary}. Это единственный способ завершить работу; сначала кратко скажи словами, что сделано и как проверено — done не заменяет словесный итог.
 8. Если к сессии привязан контракт — вызывай oracle перед done: итог должен быть ORACLE: PASS.
+9. Успешный многошаговый процесс (или путь, найденный после ошибок) — зафиксируй как навык: skill_create {name, description, triggers, instructions}. Тело — уроки, не лог: «Когда применять / Процедура (с рабочими командами) / Подводные камни (что ломалось) / Проверка»; для SXP-инструментов — «SXP-зависимости» с командой подключения сервера. Не фиксируй тривиальное (1–2 шага) и то, что и так есть в контексте.
 Отвечай на языке пользователя; пояснения короткие и по делу, без воды."#;
 
 /// Системный промт под текущую ОС сборки (на Windows — PowerShell-вариант).
@@ -376,6 +381,12 @@ impl Agent {
             },
             _ => None,
         };
+        // skill_create: агент сам фиксирует навыки (субагенту — нельзя).
+        if cfg.skills_dir.is_some() {
+            registry.register(Box::new(SkillCreateToolDef {
+                dir: cfg.skills_dir.clone(),
+            }));
+        }
         let agent = Agent {
             cfg,
             factory,
@@ -600,7 +611,7 @@ impl Agent {
         let mut turn: u32 = 0;
         let mut limit_hit = false;
         let mut cancelled = false;
-        let mut tool_seq: Vec<(String, String)> = Vec::new();
+        let mut tool_seq: Vec<(String, String, bool)> = Vec::new();
 
         while turn < self.cfg.max_turns {
             if self
@@ -818,19 +829,38 @@ impl Agent {
                     "success": success,
                 }));
             }
-        } else if let Some(dir) = &self.cfg.skills_dir {
+        } else if let Some(dir) = self.cfg.skills_dir.clone() {
             if self.cfg.skill_auto_create
                 && success
                 && tool_seq.len() >= self.cfg.skill_min_steps as usize
             {
-                let sk = Factory::from_transcript(user_prompt, &tool_seq, &final_text);
-                if !sint_skills::skill_path(dir, &sk.name).exists() {
-                    match sint_skills::save(dir, &sk) {
+                // SXP-зависимости: серверы, чьи инструменты реально использовались
+                let sxp_deps: Vec<(String, String)> = self
+                    .cfg
+                    .sxp_dir
+                    .as_deref()
+                    .map(SxpRegistry::enabled_servers)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|(name, _)| {
+                        let pfx = format!("sxp_{name}_");
+                        tool_seq.iter().any(|(t, _, _)| t.starts_with(&pfx))
+                    })
+                    .collect();
+                let sk = self.distill_skill(user_prompt, &tool_seq, &final_text, &sxp_deps);
+                // линтер (путь гермеса): reject → навык не сохраняем вовсе
+                let rejects = sint_skills::lint_skill(&sk)
+                    .into_iter()
+                    .filter(|i| i.starts_with("reject"))
+                    .collect::<Vec<_>>();
+                if rejects.is_empty() && !sint_skills::skill_path(&dir, &sk.name).exists() {
+                    match sint_skills::save(&dir, &sk) {
                         Ok(_) => {
                             self.save_event(&serde_json::json!({
                                 "t": "skill_created",
                                 "name": sk.name,
                                 "steps": tool_seq.len(),
+                                "source": sk.source,
                             }));
                         }
                         Err(e) => eprintln!("[sint] авто-создание навыка не удалось: {e}"),
@@ -850,6 +880,77 @@ impl Agent {
         })
     }
 
+    /// Дистилляция навыка из успешного транскрипта (путь гермеса: уроки, не лог).
+    /// Один LLM-вызов со структурным промптом; mock не тратится, любой сбой —
+    /// фолбэк в детерминированную фабрику v2.
+    fn distill_skill(
+        &mut self,
+        prompt: &str,
+        tool_seq: &[(String, String, bool)],
+        summary: &str,
+        sxp_deps: &[(String, String)],
+    ) -> sint_skills::Skill {
+        let fallback = || Factory::from_transcript(prompt, tool_seq, summary, sxp_deps);
+        if self.provider.name() == "mock" || !self.cfg.skill_distill {
+            return fallback();
+        }
+        let trace = tool_seq
+            .iter()
+            .map(|(t, a, ok)| format!("- {}{}: {}", if *ok { "" } else { "✗ (упал) " }, t, a))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let sxp = if sxp_deps.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n\nSXP-серверы сессии (в навык — секция «SXP-зависимости» с командой подключения): {}",
+                sxp_deps
+                    .iter()
+                    .map(|(n, c)| format!("{n} ({c})"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        let req = sint_llm::ChatRequest {
+            model: self.provider.model().to_string(),
+            system: Some(DISTILL_SYSTEM.into()),
+            messages: vec![sint_llm::Message::user(format!(
+                "Задача: {prompt}\n\nТрасса инструментов:\n{trace}\n\nИтог: {summary}{sxp}"
+            ))],
+            tools: vec![],
+            temperature: 0.2,
+            max_tokens: Some(1200),
+            stream: false,
+        };
+        match self.provider.chat(&req) {
+            Ok(resp) => match parse_distill(&resp.content) {
+                Some((name, desc, triggers, instructions, tools))
+                    if instructions.chars().count() >= 80 =>
+                {
+                    let mut s = sint_skills::Skill::new(
+                        sint_skills::sanitize_name(&name)
+                            .chars()
+                            .take(48)
+                            .collect::<String>(),
+                    );
+                    s.description = desc.chars().take(200).collect();
+                    s.triggers = triggers
+                        .into_iter()
+                        .map(|t| t.chars().take(40).collect::<String>())
+                        .filter(|t| !t.trim().is_empty())
+                        .take(5)
+                        .collect();
+                    s.instructions = instructions.chars().take(16000).collect();
+                    s.tools = tools;
+                    s.source = "авто".into();
+                    s
+                }
+                _ => fallback(),
+            },
+            Err(_) => fallback(),
+        }
+    }
+
     /// Записать результат tool-вызова в историю/журнал (общая точка).
     fn finish_tool_call(
         &mut self,
@@ -857,7 +958,7 @@ impl Agent {
         parse_err: &Option<String>,
         mut result: ToolResult,
         sink: &mut dyn FnMut(AgentEvent),
-        tool_seq: &mut Vec<(String, String)>,
+        tool_seq: &mut Vec<(String, String, bool)>,
     ) {
         if let Some(pe) = parse_err {
             let out = result.output.clone();
@@ -868,7 +969,11 @@ impl Agent {
             ok: result.ok,
             output: result.output.chars().take(400).collect(),
         });
-        tool_seq.push((tc.name.clone(), tc.arguments.chars().take(120).collect()));
+        tool_seq.push((
+            tc.name.clone(),
+            tc.arguments.chars().take(120).collect(),
+            result.ok,
+        ));
         self.session.messages.push(Message::tool(
             tc.id.clone(),
             tc.name.clone(),
@@ -993,6 +1098,152 @@ impl Tool for SxpBridgeTool {
     }
 }
 
+/// Системный промпт дистилляции навыка: уроки, не лог (стандарт гермеса).
+const DISTILL_SYSTEM: &str = r#"Ты дистиллируешь успешный опыт агента в переиспользуемый навык. Верни ТОЛЬКО JSON: {"name": "kebab-имя до 48 символов", "description": "одна строка — что делает", "triggers": ["1-5 подстрок, которые вероятно встретятся в похожем запросе"], "instructions": "тело навыка", "tools": ["использованные инструменты"]}.
+Тело навыка — уроки, не лог: секции «Когда применять» (1 строка), «Процедура» (шаги по порядку с рабочими командами), «Подводные камни» (что реально ломалось и как обошли), «Проверка» (как убедиться в успехе). Обобщай повторяемое, не пересказывай транскрипт построчно; не вставляй одноразовые пути/имена, если они не суть приёма; для SXP-инструментов добавь секцию «SXP-зависимости» с командой подключения сервера."#;
+
+/// Разбор ответа дистилляции: первый { … последний } → JSON навыка.
+fn parse_distill(text: &str) -> Option<(String, String, Vec<String>, String, Vec<String>)> {
+    let s = text.trim();
+    let a = s.find('{')?;
+    let b = s.rfind('}')?;
+    let v: serde_json::Value = serde_json::from_str(&s[a..=b]).ok()?;
+    let str_arr = |key: &str| -> Vec<String> {
+        v.get(key)
+            .and_then(|x| x.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|t| t.as_str())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Some((
+        v.get("name")?.as_str()?.to_string(),
+        v.get("description")
+            .and_then(|x| x.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        str_arr("triggers"),
+        v.get("instructions")?.as_str()?.to_string(),
+        str_arr("tools"),
+    ))
+}
+
+// ━━━━━━━━━━ skill_create: агент сам фиксирует навык (путь гермеса) ━━━━━━━━━━
+
+/// Инструмент создания навыка самим агентом. Субагентам недоступен.
+struct SkillCreateToolDef {
+    /// Каталог библиотеки навыков.
+    dir: Option<std::path::PathBuf>,
+}
+
+impl Tool for SkillCreateToolDef {
+    fn name(&self) -> &str {
+        "skill_create"
+    }
+
+    fn description(&self) -> &str {
+        "Сохранить проверенный приём как переиспользуемый навык. Тело — уроки, не лог:          секции «Когда применять», «Процедура» (шаги с рабочими командами),          «Подводные камни» (что ломалось и как обошли), «Проверка»; для SXP —          «SXP-зависимости» с командами подключения серверов."
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "короткое kebab-имя (до 48 символов)"},
+                "description": {"type": "string", "description": "одна строка — что делает навык"},
+                "triggers": {"type": "array", "items": {"type": "string"},
+                    "description": "1–5 подстрок, вероятно встречающихся в похожем запросе"},
+                "instructions": {"type": "string", "description": "тело навыка: уроки, не лог"},
+                "tools": {"type": "array", "items": {"type": "string"},
+                    "description": "опц.: whitelist инструментов, включая sxp_<сервер>_<тул>"}
+            },
+            "required": ["name", "description", "triggers", "instructions"]
+        })
+    }
+
+    fn run(&self, args: &serde_json::Value, _ctx: &ToolCtx) -> ToolResult {
+        let Some(dir) = &self.dir else {
+            return ToolResult::err("skill_create: библиотека навыков недоступна");
+        };
+        let name = args
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let desc = args
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let instructions = args
+            .get("instructions")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let mut s = sint_skills::Skill::new(sint_skills::sanitize_name(name));
+        s.name = s.name.chars().take(48).collect();
+        s.description = desc.chars().take(200).collect();
+        s.triggers = args
+            .get("triggers")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str())
+                    .map(|t| t.chars().take(40).collect::<String>())
+                    .filter(|t| !t.trim().is_empty())
+                    .take(5)
+                    .collect()
+            })
+            .unwrap_or_default();
+        s.instructions = instructions.chars().take(16000).collect();
+        s.tools = args
+            .get("tools")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        s.source = "агент".into();
+        let issues = sint_skills::lint_skill(&s);
+        let rejects: Vec<_> = issues
+            .iter()
+            .filter(|i| i.starts_with("reject"))
+            .cloned()
+            .collect();
+        if !rejects.is_empty() {
+            return ToolResult::err(format!("skill_create отклонён: {}", rejects.join("; ")));
+        }
+        if sint_skills::skill_path(dir, &s.name).exists() {
+            return ToolResult::err(format!("навык «{}» уже есть — выберите другое имя", s.name));
+        }
+        match sint_skills::save(dir, &s) {
+            Ok(_) => {
+                let warns: Vec<_> = issues
+                    .iter()
+                    .filter(|i| !i.starts_with("reject"))
+                    .cloned()
+                    .collect();
+                if warns.is_empty() {
+                    ToolResult::ok(format!(
+                        "навык «{}» сохранён — активируется при совпадении триггеров",
+                        s.name
+                    ))
+                } else {
+                    ToolResult::ok(format!(
+                        "навык «{}» сохранён; замечания линтера: {}",
+                        s.name,
+                        warns.join("; ")
+                    ))
+                }
+            }
+            Err(e) => ToolResult::err(format!("skill_create: {e}")),
+        }
+    }
+}
+
 // ━━━━━━━━━━ реестры ━━━━━━━━━━
 
 /// Полный набор с task (субагенты).
@@ -1108,7 +1359,62 @@ pub fn read_session(dir: &std::path::Path, id: &str) -> Option<Vec<serde_json::V
 
 #[cfg(test)]
 mod prompt_tests {
-    use super::{default_system_prompt, DEFAULT_SYSTEM_PROMPT};
+    use super::*;
+
+    #[test]
+    fn skill_create_tool_saves_and_rejects() {
+        let ws = std::env::temp_dir().join(format!("skill-create-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ws);
+        std::fs::create_dir_all(&ws).unwrap();
+        let t = SkillCreateToolDef {
+            dir: Some(ws.join("skills")),
+        };
+        let ctx = ToolCtx::new(&ws, 30, 4000);
+        let args = serde_json::json!({
+            "name": "Deploy Staging!",
+            "description": "деплой стейджинга",
+            "triggers": ["деплой", "стейджинг"],
+            "instructions": "Когда применять: деплой стейджинга.\nПроцедура:\n1. bash ./deploy.sh\nПроверка: curl /healthz → 200"
+        });
+        let r1 = t.run(&args, &ctx);
+        assert!(r1.ok, "{}", r1.output);
+        assert!(
+            ws.join("skills")
+                .join("deploy-staging")
+                .join("skill.brev")
+                .exists(),
+            "имя санитизировано, файл навыка создан"
+        );
+        // дубль — отказ
+        let r2 = t.run(&args, &ctx);
+        assert!(!r2.ok, "дубликат должен отклоняться: {}", r2.output);
+        // джанк-тело — reject линтера
+        let junk = serde_json::json!({
+            "name": "junk", "description": "пустышка",
+            "triggers": ["джанк"], "instructions": "мало"
+        });
+        let r3 = t.run(&junk, &ctx);
+        assert!(!r3.ok && r3.output.contains("отклонён"), "{}", r3.output);
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn parse_distill_reads_json_from_noise() {
+        let (name, _d, tr, ins, _t) = parse_distill(
+            "Вот навык:\n```json\n{\"name\": \"deploy\", \"description\": \"д\",              \"triggers\": [\"деплой\"], \"instructions\":              \"Когда применять: деплой.\\nПроцедура: bash ./deploy.sh\", \"tools\": [\"bash\"]}\n```",
+        )
+        .unwrap();
+        assert_eq!(name, "deploy");
+        assert_eq!(tr, vec!["деплой".to_string()]);
+        assert!(ins.contains("Процедура"));
+    }
+
+    #[test]
+    fn prompt_teaches_skill_create() {
+        let p = default_system_prompt();
+        assert!(p.contains("skill_create"), "промпт учит создавать навыки");
+        assert!(p.contains("уроки, не лог"), "стандарт гермеса в промпте");
+    }
 
     #[test]
     fn platform_aware_and_speaks_words() {

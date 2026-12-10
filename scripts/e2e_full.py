@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""E2E SINT-OS v1.5.9: против живых серверов (serve на :8938, :8939).
+Запуск: python3 scripts/e2e_full.py  → отчёт в download/e2e_report_v159.md
+"""
+import json, os, shutil, signal, subprocess, sys, time, urllib.request
+
+BASE = '/tmp/sint-e2e-159'
+BIN = './target/release/sint'
+R = []
+FAILED = []
+
+def check(name, cond, info=''):
+    R.append(('✅ PASS' if cond else '❌ FAIL', name, str(info)[:160]))
+    if not cond:
+        FAILED.append(name)
+
+def req(base, method, path, body=None, timeout=60, key=None):
+    data = json.dumps(body).encode() if body is not None else None
+    h = {'Content-Type': 'application/json'}
+    if key:
+        h['Authorization'] = 'Bearer ' + key
+    r = urllib.request.Request(base + path, data=data, method=method, headers=h)
+    try:
+        with urllib.request.urlopen(r, timeout=timeout) as resp:
+            return resp.status, resp.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+
+def wait_up(base, tries=60):
+    for _ in range(tries):
+        try:
+            st, b = req(base, 'GET', '/api/v1/status', timeout=2)
+            if st == 200:
+                return b
+        except Exception:
+            pass
+        time.sleep(0.5)
+    return None
+
+def start(ws, addr, provider):
+    shutil.rmtree(ws, ignore_errors=True)
+    os.makedirs(ws, exist_ok=True)
+    env = dict(os.environ, HOME=ws)
+    p = subprocess.Popen([BIN, 'serve', '--workspace', ws, '--addr', addr,
+                          '--no-open'] + (['--provider', provider] if provider else []),
+                         env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         preexec_fn=os.setsid)
+    return p
+
+def stream_chat(base, body, timeout=60):
+    """POST /chat — собирает NDJSON-строку целиком."""
+    data = json.dumps(body).encode()
+    r = urllib.request.Request(base + '/api/v1/chat', data=data, method=method_post(),
+                               headers={'Content-Type': 'application/json'})
+    out = []
+    with urllib.request.urlopen(r, timeout=timeout) as resp:
+        for line in resp:
+            line = line.strip()
+            if line:
+                try:
+                    out.append(json.loads(line))
+                except Exception:
+                    pass
+    return out
+
+def method_post():
+    return 'POST'
+
+# ━━ сервер A: с провайдером ━━
+WSA = BASE + '/a'
+pa = start(WSA, '127.0.0.1:8938', 'mock://demo')
+ba = 'http://127.0.0.1:8938'
+sa = wait_up(ba)
+check('S1: serve поднялся, версия 1.5.9', sa is not None and '1.5.9' in sa, sa)
+
+# ━━ сервер B: без провайдера (гейт чата) ━━
+WSB = BASE + '/b'
+pb = start(WSB, '127.0.0.1:8939', None)
+bb = 'http://127.0.0.1:8939'
+sb = wait_up(bb)
+check('S2: второй сервер поднялся', sb is not None, sb)
+
+# ━━ статика ━━
+st, b = req(ba, 'GET', '/')
+check('S3: GET / — GUI html', st == 200 and '<html' in b.lower(), b[:60])
+st, b = req(ba, 'GET', '/api/v1/skills')
+check('S4: список навыков', st == 200 and b.count('"name"') >= 1, b[:120])
+
+# ━━ skills/get (новое в 1.5.9) ━━
+st, b = req(ba, 'GET', '/api/v1/skills')
+names = [s['name'] for s in json.loads(b).get('skills', [])]
+nm = names[0] if names else ''
+st, b = req(ba, 'GET', '/api/v1/skills/get?name=' + urllib.request.quote(nm))
+d = json.loads(b) if st == 200 else {}
+check('S5: /skills/get — 200 + instructions',
+      st == 200 and d.get('name') == nm and len(d.get('instructions', '')) > 0, b[:140])
+st, b = req(ba, 'GET', '/api/v1/skills/get?name=' + urllib.request.quote('нет-такого-навыка'))
+check('S6: /skills/get неизвестный — 404', st == 404, b[:80])
+st, b = req(ba, 'GET', '/api/v1/skills/router?prompt=' + urllib.request.quote('оформи коммит'))
+check('S7: /skills/router — проба фразы', st == 200 and ('matched' in b), b[:100])
+
+# ━━ боты CRUD ━━
+st, b = req(ba, 'POST', '/api/v1/bots', {'name': 'e2e-bot', 'system': 'тест',
+             'max_turns': 5, 'skills': [], 'budget_tokens': 0})
+check('S8: бот создан', st == 200, b[:80])
+st, b = req(ba, 'GET', '/api/v1/bots')
+check('S9: бот в списке', 'e2e-bot' in b, b[:120])
+st, b = req(bb, 'POST', '/api/v1/chat', {'task': 'x', 'bot': 'нет-такого'})
+check('S10: чат с несуществующим ботом — 404', st == 404, b[:100])
+
+# ━━ чат mock + сессии ━━
+evs = stream_chat(ba, {'task': 'сделай hello.py'})
+final = [e for e in evs if e.get('t') == 'final']
+check('S11: NDJSON-чат — финал done=true',
+      bool(final) and final[0].get('done') is True and final[0].get('tokens', 0) > 0, str(final)[:140])
+sid = final[0]['session'] if final else ''
+st, b = req(ba, 'GET', '/api/v1/sessions')
+check('S12: сессия в списке', st == 200 and sid[:8] in b, b[:140])
+st, b = req(ba, 'GET', '/api/v1/sessions/get?id=' + sid)
+d = json.loads(b) if st == 200 else {'events': []}
+evt = [e.get('t') for e in d.get('events', [])]
+check('S13: события сессии (msg/final) — материал для resume-истории',
+      st == 200 and 'msg' in evt and 'final' in evt, str(evt)[:140])
+st, b = req(ba, 'DELETE', '/api/v1/sessions?id=' + sid)
+check('S14: сессия удалена', st == 200, b[:80])
+st, b = req(ba, 'GET', '/api/v1/sessions/get?id=' + sid)
+check('S15: удалённая сессия — 404', st == 404, b[:80])
+
+# ━━ гейты чата ━━
+st, b = req(bb, 'POST', '/api/v1/chat', {'task': 'x'})
+check('S16: чат без --workspace/--provider — 400', st == 400, b[:120])
+
+# ━━ SXP / прогоны / расход ━━
+st, b = req(ba, 'GET', '/api/v1/sxp')
+check('S17: SXP-серверы — список', st == 200, b[:80])
+st, b = req(ba, 'GET', '/api/runs')
+check('S18: прогоны (.eml vault)', st == 200, b[:80])
+st, b = req(ba, 'GET', '/api/v1/usage')
+check('S19: расход токенов', st == 200 and 'entries' in b, b[:100])
+
+# ━━ ключи и планы (подписки) ━━
+st, b = req(bb, 'GET', '/api/v1/keys')
+check('S20: ключи без файла — выключены/400', st in (400, 200), b[:100])
+st, b = req(bb, 'POST', '/api/v1/keys', {'plan': 'pro'})
+kid = ''
+if st == 200:
+    kid = json.loads(b).get('key', '')
+check('S21: создание ключа pro', st == 200 and kid.startswith('sk-sint-'), b[:120])
+st, b = req(bb, 'GET', '/api/v1/keys', key=kid)
+check('S22: ключ замаскирован в списке', st == 200 and kid[:12] not in b, b[:120])
+if kid:
+    st, b = req(bb, 'GET', '/api/v1/keys', key=kid)
+    ids = [k.get('id') for k in json.loads(b).get('keys', [])]
+    st, b = req(bb, 'DELETE', '/api/v1/keys?key=' + (ids[0] if ids else 'x'), key=kid)
+    check('S23: отзыв ключа по маске-id', st == 200, b[:100])
+
+# ━━ отмена (1.5.8): peek-watcher не ломает соединение ━━
+try:
+    evs2 = stream_chat(ba, {'task': 'ещё задача'})
+    final2 = [e for e in evs2 if e.get('t') == 'final']
+    check('S24: чат завершается и закрывает поток (watcher дропает клон)',
+          bool(final2) and final2[0].get('done') is True, str(final2)[:120])
+except Exception as e:
+    check('S24: чат завершается и закрывает поток', False, repr(e))
+
+# ━━ стоп ━━
+for p in (pa, pb):
+    try:
+        os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+    except Exception:
+        pass
+
+# ━━ отчёт ━━
+os.makedirs('/home/z/my-project/download', exist_ok=True)
+rep = '/home/z/my-project/download/e2e_report_v159.md'
+with open(rep, 'w', encoding='utf-8') as f:
+    f.write('# E2E-отчёт SINT-OS v1.5.9\n\n')
+    for m, name, info in R:
+        f.write(f'- {m} **{name}** `{info}`\n')
+    f.write(f'\n**Итог: {len([x for x in R if x[0].startswith("✅")])} PASS / {len(FAILED)} FAIL**\n')
+for m, name, info in R:
+    print(m, name, '|', info[:70])
+print(f'ИТОГ: {len([x for x in R if x[0].startswith("✅")])} PASS / {len(FAILED)} FAIL → {rep}')
+sys.exit(1 if FAILED else 0)

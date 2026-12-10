@@ -57,6 +57,8 @@ pub struct Skill {
     pub instructions: String,
     /// Whitelist инструментов (пусто — доступны все базовые).
     pub tools: Vec<String>,
+    /// Откуда навык: «штатный», «агент» (skill_create), «авто» (фабрика/дистиллят).
+    pub source: String,
     pub version: u32,
     pub enabled: bool,
     pub stats: SkillStats,
@@ -71,6 +73,7 @@ impl Skill {
             tags: vec![],
             instructions: String::new(),
             tools: vec![],
+            source: "авто".into(),
             version: 1,
             enabled: true,
             stats: SkillStats::default(),
@@ -103,13 +106,14 @@ impl Skill {
                 .replace('\n', "\\n")
         };
         format!(
-            "(skill (name \"{}\")\n  (desc \"{}\")\n  (trigger {})\n  (tag {})\n  (tools {})\n  (instructions \"{}\")\n  (version {}) (enabled {})\n  (stats (uses {}) (ok {}) (fail {}) (tokens {})))\n",
+            "(skill (name \"{}\")\n  (desc \"{}\")\n  (trigger {})\n  (tag {})\n  (tools {})\n  (instructions \"{}\")\n  (source \"{}\") (version {}) (enabled {})\n  (stats (uses {}) (ok {}) (fail {}) (tokens {})))\n",
             self.name,
             esc(&self.description),
             trig,
             tags,
             if tools.is_empty() { String::new() } else { tools },
             esc(&self.instructions),
+            esc(&self.source),
             self.version,
             self.enabled,
             self.stats.uses,
@@ -168,6 +172,9 @@ impl Skill {
                 fail: section_num(st, "fail").unwrap_or(0.0) as u32,
                 tokens: section_num(st, "tokens").unwrap_or(0.0) as u64,
             };
+        }
+        if let Some(src) = section_str(l, "source") {
+            s.source = src;
         }
         if s.name.is_empty() {
             return Err("пустое имя навыка".into());
@@ -249,18 +256,21 @@ pub fn remove(dir: &Path, name: &str) -> bool {
 /// результата и словесным итогом.
 pub fn default_skills() -> Vec<Skill> {
     let mut py = Skill::new("python-скрипт");
+    py.source = "штатный".into();
     py.description = "Написать и запустить Python-скрипт с проверкой вывода".into();
     py.triggers = vec!["python".into(), "скрипт".into(), "pandas".into()];
     py.tags = vec!["python".into()];
     py.instructions = "1) Скажи словами, что будет делать скрипт. 2) Пиши код в файл (workspace или scripts/), а не однострочником в bash. 3) Запусти: python3 файл.py (Windows: py -3 файл.py). 4) При ошибке — прочитай трейс, исправь, перезапусти. 5) Итог словами: что делает, что вывел, где лежит.".into();
 
     let mut pytest = Skill::new("pytest-fix");
+    pytest.source = "штатный".into();
     pytest.description = "Разобраться в падающих тестах и починить минимально".into();
     pytest.triggers = vec!["pytest".into(), "тесты".into(), "тест".into()];
     pytest.tags = vec!["тесты".into()];
     pytest.instructions = "1) Прогони: pytest -x -q (или cargo test). 2) Прочитай трейс полностью, найди первую реальную причину. 3) Чини минимально правкой кода, а не теста — если тест верный; ослаблять проверки запрещено. 4) Прогони снова до зелёного. 5) Итог словами: причина, что изменил, статус прогона.".into();
 
     let mut git = Skill::new("git-коммит");
+    git.source = "штатный".into();
     git.description = "Оформить чистый коммит с осмысленным сообщением".into();
     git.triggers = vec!["коммит".into(), "commit".into(), "закоммить".into()];
     git.tags = vec!["git".into()];
@@ -481,36 +491,127 @@ pub fn slugify(prompt: &str) -> String {
     sanitize_name(&k.join("-"))
 }
 
+/// Линтер навыка (в духе гермеса: советующий, не блокирующий).
+/// Первые элементы с «reject:» — причины отказать в сохранении.
+pub fn lint_skill(s: &Skill) -> Vec<String> {
+    let mut v = Vec::new();
+    let body = s.instructions.chars().count();
+    if body < 80 {
+        v.push("reject: тело короче 80 символов — в нём нет урока".into());
+    }
+    if body > 16000 {
+        v.push("reject: тело >16k символов — навык инъецируется целиком, ужмите".into());
+    }
+    if s.triggers.is_empty() {
+        v.push("reject: нет триггеров — навык никогда не активируется".into());
+    }
+    if s.description.trim().is_empty() {
+        v.push("warn: пустое описание — добавьте одну строку «что делает»".into());
+    } else if s.description.chars().count() > 200 {
+        v.push("warn: описание >200 символов — уменьшите".into());
+    }
+    if s.instructions.matches('\n').count() < 2 {
+        v.push(
+            "warn: тело без структуры — разбейте на секции «Когда применять /              Процедура / Подводные камни / Проверка»"
+                .into(),
+        );
+    }
+    if s.name.chars().count() > 48 {
+        v.push("warn: имя длиннее 48 символов".into());
+    }
+    v
+}
+
 /// Фабрика навыков: детерминированный рецепт из фактического транскрипта.
 pub struct Factory;
 
 impl Factory {
-    /// Создать навык из успешной задачи.
-    /// `tool_seq` — фактическая последовательность (инструмент, краткие аргументы).
-    pub fn from_transcript(prompt: &str, tool_seq: &[(String, String)], summary: &str) -> Skill {
-        let kw = keywords(prompt, 5);
+    /// Создать навык из успешной задачи — уроки, не лог (путь гермеса).
+    /// `tool_seq` — фактическая последовательность (инструмент, аргументы, ok),
+    /// `sxp_deps` — используемые SXP-серверы (имя, команда запуска).
+    pub fn from_transcript(
+        prompt: &str,
+        tool_seq: &[(String, String, bool)],
+        summary: &str,
+        sxp_deps: &[(String, String)],
+    ) -> Skill {
+        let kw = keywords(prompt, 4);
         let mut s = Skill::new(slugify(prompt));
+        if s.name.chars().count() > 48 {
+            s.name = s.name.chars().take(48).collect();
+        }
+        s.source = "авто".into();
         s.description = format!(
-            "авто-навык из сессии: {}",
-            summary.chars().take(80).collect::<String>()
+            "авто-навык: {} — проверенный путь из {} шагов",
+            summary.chars().take(60).collect::<String>(),
+            tool_seq.len()
         );
         s.triggers = kw.iter().take(3).cloned().collect();
         if s.triggers.is_empty() {
             s.triggers.push(prompt.chars().take(12).collect());
         }
         s.tags = kw.iter().take(2).cloned().collect();
-        let mut steps = String::new();
-        for (i, (tool, args)) in tool_seq.iter().enumerate() {
-            let short: String = args.chars().take(60).collect();
-            steps.push_str(&format!("{}. {} {}\n", i + 1, tool, short));
-        }
-        s.instructions = format!(
-            "Проверенный рецепт ({} шагов):\n{}Итог: {}",
-            tool_seq.len(),
-            steps,
-            summary.chars().take(120).collect::<String>()
+        let mut ins = format!(
+            "Когда применять: для задач вида «{}».\n\nПроцедура (проверено на живой задаче):\n",
+            prompt.chars().take(80).collect::<String>()
         );
-        s.tools = tool_seq.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>();
+        let mut last_ok_bash = String::new();
+        let mut failed: Vec<String> = Vec::new();
+        let mut prev: Option<(String, String)> = None;
+        let mut shown = 0;
+        // done — механика завершения, не шаг приёма: из рецепта исключаем
+        for (tool, args, ok) in tool_seq.iter().filter(|(t, _, _)| t != "done") {
+            let short: String = args.chars().take(100).collect();
+            if Some((tool.clone(), short.clone())) == prev {
+                continue; // подряд-дубликаты шагов не дублируем
+            }
+            prev = Some((tool.clone(), short.clone()));
+            if *ok {
+                if shown < 12 {
+                    ins.push_str(&format!("{}. {} {}\n", shown + 1, tool, short));
+                    shown += 1;
+                }
+                if tool == "bash" {
+                    last_ok_bash = short.clone();
+                }
+            } else if failed.len() < 4 {
+                failed.push(format!("- {} «{}» упал", tool, short));
+            }
+        }
+        if shown == 0 {
+            ins.push_str("1. воспроизвести шаги исходной задачи\n");
+        }
+        if !failed.is_empty() {
+            ins.push_str("\nПодводные камни (реальные отказы из сессии):\n");
+            for f in &failed {
+                ins.push_str(f);
+                ins.push('\n');
+            }
+        }
+        if !sxp_deps.is_empty() {
+            ins.push_str("\nSXP-зависимости (перед повторением подключите серверы):\n");
+            for (name, cmd) in sxp_deps {
+                ins.push_str(&format!(
+                    "- сервер «{name}»: sxp connect {name} \"{cmd}\"\n"
+                ));
+            }
+        }
+        let check = if last_ok_bash.is_empty() {
+            summary.chars().take(120).collect::<String>()
+        } else {
+            format!(
+                "финальная проверка: bash {} → затем {}",
+                last_ok_bash,
+                summary.chars().take(80).collect::<String>()
+            )
+        };
+        ins.push_str(&format!("\nПроверка: {}.\n", check));
+        s.instructions = ins;
+        s.tools = tool_seq
+            .iter()
+            .map(|(t, _, _)| t.clone())
+            .filter(|t| t != "done")
+            .collect::<Vec<_>>();
         s.tools.sort();
         s.tools.dedup();
         s.stats.uses = 0; // родилась — ещё не применялась
@@ -700,22 +801,45 @@ mod tests {
     #[test]
     fn factory_creates_router_matchable_skill() {
         let seq = vec![
-            ("bash".to_string(), "pytest -x -q".to_string()),
-            ("read_file".to_string(), "test_calc.py".to_string()),
+            ("bash".to_string(), "pytest -x -q".to_string(), true),
+            ("read_file".to_string(), "test_calc.py".to_string(), true),
             (
                 "edit_file".to_string(),
                 "test_calc.py: исправлен импорт".to_string(),
+                true,
             ),
-            ("bash".to_string(), "pytest -x -q (зелёный)".to_string()),
+            (
+                "sxp_ci_runner_run".to_string(),
+                "{\"cmd\": \"pytest\"}".to_string(),
+                false,
+            ),
+            (
+                "bash".to_string(),
+                "pytest -x -q (зелёный)".to_string(),
+                true,
+            ),
         ];
+        let sxp = vec![("ci_runner".to_string(), "python3 sxp-ci-runner".to_string())];
         let s = Factory::from_transcript(
             "почини падающие pytest тесты в проекте",
             &seq,
             "тесты зелёные",
+            &sxp,
         );
         assert_eq!(s.name, "почини-падающие-pytest");
         assert!(!s.triggers.is_empty());
         assert!(s.instructions.contains("pytest -x -q"));
+        assert!(
+            s.instructions.contains("Подводные камни"),
+            "секция отказов: {}",
+            s.instructions
+        );
+        assert!(s.instructions.contains("SXP-зависимости"), "секция SXP");
+        assert!(
+            s.instructions.contains("sxp connect ci_runner"),
+            "команда подключения сервера"
+        );
+        assert_eq!(s.source, "авто");
         assert!(s.tools.contains(&"edit_file".to_string()));
         // сохраняем — и похожий промпт сразу матчится
         let dir = tempdir().unwrap();
@@ -723,6 +847,45 @@ mod tests {
         let r = Router::load(dir.path());
         let m = r.match_prompt("снова pytest тесты упали").unwrap();
         assert_eq!(m.skill.name, s.name);
+    }
+
+    #[test]
+    fn lint_rejects_junk_and_passes_structured() {
+        let mut junk = Skill::new("junk");
+        junk.triggers = vec!["джанк".into()];
+        junk.instructions = "мало".into();
+        assert!(
+            lint_skill(&junk).iter().any(|i| i.starts_with("reject")),
+            "пустышка отклоняется"
+        );
+        let mut good = Skill::new("good");
+        good.description = "делает дело".into();
+        good.triggers = vec!["тест".into()];
+        good.instructions = "Когда применять: тесты.\nПроцедура:\n1. Прогони pytest -x -q и прочитай трейс полностью.\n2. Исправь минимально правкой кода.\n3. Прогони снова до зелёного.\nПроверка: pytest -x -q зелёный.".into();
+        assert!(
+            lint_skill(&good).is_empty(),
+            "лишних замечаний нет: {:?}",
+            lint_skill(&good)
+        );
+        let mut big = good.clone();
+        big.instructions = "x".repeat(17000);
+        assert!(
+            lint_skill(&big).iter().any(|i| i.starts_with("reject")),
+            "перекачанное тело отклоняется"
+        );
+    }
+
+    #[test]
+    fn brev_roundtrip_keeps_source() {
+        let mut s = Skill::new("src-test");
+        s.source = "агент".into();
+        s.description = "тест источника".into();
+        s.triggers = vec!["источник".into()];
+        s.instructions = "Когда применять: источник.\nПроцедура:\n1. шаг\nПроверка: ок".into();
+        let dir = tempdir().unwrap();
+        save(dir.path(), &s).unwrap();
+        let (loaded, _) = load_dir(dir.path());
+        assert_eq!(loaded[0].source, "агент");
     }
 
     #[test]
