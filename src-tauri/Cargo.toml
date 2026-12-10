@@ -1,7 +1,7 @@
 [package]
 name = "sint-desktop"
 description = "SINT-OS Desktop: Tauri-обёртка — нативное окно поверх локального сервера sint-webui"
-version = "1.5.8"
+version = "1.5.9"
 edition = "2021"
 license = "MIT"
 authors = ["kostyk348"]

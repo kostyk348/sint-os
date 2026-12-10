@@ -957,6 +957,25 @@ pub fn handle<W: std::io::Write>(
                 None => Some(ok(json!({"matched": false, "injected_tokens": 0}))),
             }
         }
+        ("GET", "/skills/get") => {
+            // Полный навык для просмотра в GUI: метаданные + instructions —
+            // компактный рецепт (SKILL.md), инъектируемый в контекст агента.
+            let name = query_param("name").unwrap_or_default();
+            let dir = skills_dir(ctx);
+            let _ = sint_skills::ensure_defaults(&dir);
+            let (skills, _) = skills_load(&dir);
+            match skills.into_iter().find(|s| s.name == name) {
+                Some(s) => Some(ok(json!({
+                    "name": s.name, "description": s.description,
+                    "triggers": s.triggers, "tags": s.tags,
+                    "tools": s.tools, "version": s.version,
+                    "enabled": s.enabled,
+                    "uses": s.stats.uses, "ok": s.stats.ok, "fail": s.stats.fail,
+                    "instructions": s.instructions,
+                }))),
+                None => Some(err(404, "навык не найден")),
+            }
+        }
 
         // ━━ SXP ━━
         ("GET", "/sxp") => {
@@ -1312,6 +1331,29 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn skills_get_returns_full_skill() {
+        let ws = tmp_ws();
+        let ctx = ServeCtx {
+            vault: ws.join("vault"),
+            sessions: ws.join(".sint").join("sessions"),
+            workspace: Some(ws.clone()),
+            ..Default::default()
+        };
+        let (st, v) = call(&ctx, "GET", "/skills", json!({}));
+        assert_eq!(st, 200, "список навыков: {}", v);
+        let name = v["skills"][0]["name"].as_str().unwrap().to_string();
+        let (st, v) = call(&ctx, "GET", &format!("/skills/get?name={name}"), json!({}));
+        assert_eq!(st, 200, "skills/get: {}", v);
+        assert_eq!(v["name"], json!(name));
+        assert!(
+            !v["instructions"].as_str().unwrap_or_default().is_empty(),
+            "инструкции навыка не пустые"
+        );
+        let (st, _) = call(&ctx, "GET", "/skills/get?name=no-such-skill", json!({}));
+        assert_eq!(st, 404, "несуществующий навык — 404");
     }
 
     #[test]
