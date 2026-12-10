@@ -909,14 +909,20 @@ function openChat(opts) {
       // быстрый выбор модели: подключения + облачные ключи; смена — POST /api/v1/provider
       (async () => {
         const msel = $('.chat-model', w.el);
-        let st = {}, conn = { connections: [] };
+        let st = {}, conn = { connections: [], available_specs: [] };
         try { st = await API.get('/api/v1/provider'); } catch {}
         try { conn = await API.get('/api/v1/connections'); } catch {}
         const eff = st.effective || 'mock://demo';
         const k = st.keys || {};
         const items = [[eff, 'текущая · ' + eff]];
+        // Подписки (zen://, google://…) — из available_specs: раньше дропдаун
+        // их не читал вовсе, и OpenCode-моделей в списке не было.
+        (conn.available_specs || []).forEach(a => {
+          if (a.spec && a.spec !== eff && !items.some(it => it[0] === a.spec))
+            items.push([a.spec, (a.source || a.spec.split('://')[0]) + ' · ' + a.spec]);
+        });
         (conn.connections || []).forEach(c => {
-          if (c.spec && c.spec !== eff) items.push([c.spec, c.service + ' · ' + c.spec]);
+          if (c.spec && c.spec !== eff && !items.some(it => it[0] === c.spec)) items.push([c.spec, c.service + ' · ' + c.spec]);
         });
         if (k.openai && eff !== 'openai://gpt-4o-mini') items.push(['openai://gpt-4o-mini', 'openai://gpt-4o-mini']);
         if (k.anthropic && eff !== 'anthropic://claude-sonnet-4-5') items.push(['anthropic://claude-sonnet-4-5', 'anthropic://claude-sonnet-4-5']);
@@ -927,38 +933,43 @@ function openChat(opts) {
           if (spec === eff) o.selected = true;
           msel.appendChild(o);
         });
-        // Автомодели (как в Hermes): текущая спека, затем подключённые
-        // подписки — первый непустой листинг; сервер кеширует на 5 минут.
+        // Автомодели (как в Hermes): группа на каждую подключённую спеку —
+        // подписки (available_specs) первыми, затем текущая и импортированные
+        // ключи. Раньше брали первый непустой листинг: при подключённом
+        // OpenCode в дропдауне оказывались только перенесённые ключи
+        // (deepseek/openrouter), без моделей OpenCode. Листинги параллельные,
+        // сервер кеширует на 5 минут; спека без ключа/с ошибкой — не группа.
         const specWithModel = (spec, model) => {
           const i = spec.indexOf('://');
           if (i < 0) return spec;
           const rest = spec.slice(i + 3), at = rest.indexOf('@');
           return at >= 0 ? spec.slice(0, i) + '://' + model + rest.slice(at) : spec.slice(0, i) + '://' + model;
         };
-        const candidates = [eff];
+        const GROUP_NAMES = { zen: 'OpenCode Go/Zen', google: 'Google Code Assist', openai: 'OpenAI-совместимый', anthropic: 'Anthropic', claude: 'Claude Pro/Max', codex: 'ChatGPT', gemini: 'Gemini', local: 'Локальный', mock: 'Mock' };
+        const candidates = [];
+        (conn.available_specs || []).forEach(a => { if (a.spec && !candidates.includes(a.spec)) candidates.push(a.spec); });
+        if (!candidates.includes(eff)) candidates.push(eff);
         (conn.connections || []).forEach(c => {
           if (c.spec && !candidates.includes(c.spec)) candidates.push(c.spec);
         });
-        let loaded = null;
-        for (const sp of candidates) {
+        const listings = (await Promise.all(candidates.map(async sp => {
           try {
             const mr = await API.get('/api/v1/models?spec=' + encodeURIComponent(sp));
-            if (mr.models && mr.models.length) {
-              loaded = { spec: sp, models: mr.models.slice(0, 300), cached: mr.cached };
-              break;
-            }
+            if (mr.models && mr.models.length) return { spec: sp, models: mr.models.slice(0, 200), cached: !!mr.cached };
           } catch {}
-        }
-        if (loaded) {
+          return null;
+        }))).filter(Boolean);
+        listings.forEach(g => {
           const og = document.createElement('optgroup');
-          og.label = 'модели · ' + loaded.spec.split('://')[0] + (loaded.cached ? ' (кеш)' : ' (live)');
-          loaded.models.forEach(m => {
+          const scheme = g.spec.split('://')[0];
+          og.label = 'модели · ' + (GROUP_NAMES[scheme] || scheme) + ' · ' + g.models.length + ' шт ' + (g.cached ? '(кеш)' : '(live)');
+          g.models.forEach(m => {
             const o = el('option', null, m);
-            o.value = specWithModel(loaded.spec, m);
+            o.value = specWithModel(g.spec, m);
             og.appendChild(o);
           });
           msel.appendChild(og);
-        }
+        });
         msel.addEventListener('change', async () => {
           try {
             await API.post('/api/v1/provider', { spec: msel.value });
