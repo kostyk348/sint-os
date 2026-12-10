@@ -86,7 +86,27 @@ fn handle_conn(mut stream: TcpStream, ctx: &ServeCtx) -> std::io::Result<()> {
 
     // API v1: свой диспетчер (чат может стримить напрямую в сокет).
     if path.starts_with("/api/v1/") {
-        let resp = api::handle(ctx, &method, &path, &body, auth.as_deref(), &mut stream);
+        // Реальная отмена чата: ■ в GUI / закрытие вкладки рвут TCP.
+        let cancel = api::CancelHandle::new();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+        if method == "POST" && path == "/api/v1/chat" {
+            if let Ok(probe) = stream.try_clone() {
+                cancel.watch_tcp(probe, stop_rx);
+            }
+        }
+        let resp = api::handle(
+            ctx,
+            &method,
+            &path,
+            &body,
+            auth.as_deref(),
+            &mut stream,
+            &cancel,
+        );
+        // Прогон завершён: будить watcher, чтобы он дропнул клон сокета —
+        // иначе соединение остаётся открытым и клиент не видит EOF.
+        let _ = stop_tx.send(());
+        drop(stop_tx);
         if let Some(r) = resp {
             let head = format!(
                 "HTTP/1.1 {status} {text}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",

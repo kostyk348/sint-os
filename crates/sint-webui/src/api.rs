@@ -401,6 +401,66 @@ fn conn_resp(c: crate::connections::Connection) -> Value {
 /// Обработать запрос /api/v1/*. `stream` — сокет для чата (NDJSON-стриминг);
 /// если чат выполнен, возвращается None (ответ уже ушел в сокет).
 /// Дженерик по Write — вместо TcpStream тесты подставляют заглушку.
+/// Отмена прогона чата. GUI-■ и закрытие вкладки рвут TCP; `watch_tcp`
+/// замечает EOF (peek с тайм-аутом) и ставит флаг — агент завершается на
+/// ближайшей границе хода/тул-колла без расхода токенов дальше.
+#[derive(Clone)]
+pub struct CancelHandle {
+    pub flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl CancelHandle {
+    pub fn new() -> Self {
+        Self {
+            flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    /// Для тестов и не-сокетных стримов: отмена не срабатывает никогда.
+    pub fn disabled() -> Self {
+        Self::new()
+    }
+
+    /// Следить за EOF сокета. set_read_timeout(300ms) на клоне-дескрипторе
+    /// меняет SO_RCVTIMEO всего сокета, но соединение одноразовое, а тело
+    /// запроса уже прочитано — чтений больше не будет, записи не затронуты.
+    ///
+    /// `stop` — сигнал завершения прогона: получив его (или потеряв
+    /// отправителя), поток дропает клон сокета, и клиент видит EOF.
+    /// Без этого клон держал бы соединение открытым после ответа.
+    pub fn watch_tcp(&self, mut probe: std::net::TcpStream, stop: std::sync::mpsc::Receiver<()>) {
+        let flag = self.flag.clone();
+        let _ = probe.set_read_timeout(Some(std::time::Duration::from_millis(300)));
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 1];
+            use std::sync::mpsc::RecvTimeoutError as R;
+            // ~8 часов максимума; живёт, пока открыто соединение чата
+            for _ in 0..48_000 {
+                match probe.peek(&mut buf) {
+                    Ok(0) => {
+                        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        use std::io::ErrorKind as K;
+                        if !matches!(e.kind(), K::WouldBlock | K::TimedOut) {
+                            // соединение разорвано — тоже отмена
+                            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                            break;
+                        }
+                    }
+                }
+                match stop.recv_timeout(std::time::Duration::from_millis(300)) {
+                    Ok(()) | Err(R::Disconnected) => break,
+                    Err(R::Timeout) => {}
+                }
+            }
+            drop(probe); // fd закрыт — клиент видит конец потока
+        });
+    }
+}
+
 pub fn handle<W: std::io::Write>(
     ctx: &ServeCtx,
     method: &str,
@@ -408,6 +468,7 @@ pub fn handle<W: std::io::Write>(
     body: &Value,
     auth: Option<&str>,
     stream: &mut W,
+    cancel: &CancelHandle,
 ) -> Option<V1Response> {
     // Авторизация активна, если есть файл ключей И в нём хотя бы один ключ:
     // пустой файл (всё отозвано) возвращает сервер в локальный режим.
@@ -768,6 +829,10 @@ pub fn handle<W: std::io::Write>(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n"
             );
             let _ = stream.flush();
+            // Реальная отмена: ■ в GUI / закрытие вкладки закрывает TCP —
+            // CancelHandle (watch_tcp в handle_conn) ставит флаг, агент
+            // останавливается на ближайшей границе, токены не горят.
+            agent.set_cancel(cancel.flag.clone());
             let outcome = agent.run(&task, &mut |e| {
                 let line = match &e {
                     AgentEvent::TurnStart(t) => json!({"t": "turn", "n": t}),
@@ -1223,8 +1288,16 @@ mod tests {
     ) -> (u16, Value) {
         let mut sink = Vec::new();
         let mut fake_stream = FakeStream(&mut sink);
-        let r = handle(ctx, method, path, &body, key, &mut fake_stream)
-            .expect("без чата — всегда Some");
+        let r = handle(
+            ctx,
+            method,
+            path,
+            &body,
+            key,
+            &mut fake_stream,
+            &CancelHandle::disabled(),
+        )
+        .expect("без чата — всегда Some");
         let v = serde_json::from_slice(&r.body).unwrap_or(json!({}));
         (r.status, v)
     }
