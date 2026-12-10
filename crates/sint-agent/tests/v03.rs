@@ -553,3 +553,64 @@ fn session_jsonl_contains_v03_events() {
         assert!(text.contains(marker), "{marker} отсутствует: {text}");
     }
 }
+
+#[test]
+fn cancel_flag_set_before_run_makes_zero_turns() {
+    let ws = tempfile::TempDir::new().unwrap();
+    let mut agent = Agent::new(
+        cfg(ws.path()),
+        factory_of(vec![MockTurn::reply("не должен вызваться")]),
+        sint_agent::standard_registry(),
+        None,
+    )
+    .unwrap();
+    agent.set_cancel(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    let mut events = Vec::new();
+    let out = agent.run("задача", &mut |e| events.push(e)).unwrap();
+    assert!(!out.done);
+    assert_eq!(out.turns, 0);
+    assert!(
+        out.final_text.contains("прервано"),
+        "final: {}",
+        out.final_text
+    );
+    assert_eq!(events_of(&events, "turn"), 0, "ни одного хода");
+}
+
+#[test]
+fn cancel_flag_stops_between_turns() {
+    let ws = tempfile::TempDir::new().unwrap();
+    let mut agent = Agent::new(
+        cfg(ws.path()),
+        factory_of(vec![
+            MockTurn::calls("шаг 1", call("ls", "{}")),
+            MockTurn::reply("не должен вызваться"),
+        ]),
+        sint_agent::standard_registry(),
+        None,
+    )
+    .unwrap();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    agent.set_cancel(cancel.clone());
+    let mut events = Vec::new();
+    let out = agent
+        .run("задача", &mut |e| {
+            if matches!(e, AgentEvent::ToolResult { .. }) {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            events.push(e);
+        })
+        .unwrap();
+    assert!(!out.done);
+    assert!(
+        out.final_text.contains("прервано"),
+        "final: {}",
+        out.final_text
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Delta(t) if t == "не должен вызваться")),
+        "второй ход не должен был стартовать"
+    );
+}

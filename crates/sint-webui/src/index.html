@@ -204,6 +204,17 @@ button { cursor: pointer; }
 .msg.assistant { align-self: flex-start; background: var(--surface2); border: 1px solid var(--border);
   border-bottom-left-radius: 4px; }
 .msg.assistant.streaming::after { content: "▍"; color: var(--accent); animation: blink 1s steps(2) infinite; }
+/* markdown финальных ответов + чипы-примеры */
+.msg.md p { margin: 4px 0; }
+.msg.md ul, .msg.md ol { margin: 4px 0; padding-left: 18px; }
+.msg.md h2, .msg.md h3, .msg.md h4, .msg.md h5 { margin: 8px 0 2px; font-size: 13px; }
+.msg.md code { background: rgba(127,127,127,.18); border-radius: 4px; padding: 1px 4px; font-size: .92em; font-family: var(--mono, monospace); }
+.msg.md .md-code { background: rgba(0,0,0,.35); border-radius: 6px; padding: 8px 10px; overflow-x: auto; font-size: 12px; margin: 6px 0; white-space: pre; font-family: var(--mono, monospace); }
+.msg.md .md-lang { display: block; color: var(--dim); font-size: 10px; margin-bottom: 4px; }
+.msg.md a { color: var(--accent); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.chip-x { background: var(--surface2); border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; font-size: 11px; color: var(--fg); cursor: pointer; }
+.chip-x:hover { border-color: var(--accent); color: var(--accent); }
 @keyframes blink { 50% { opacity: 0; } }
 .evline { align-self: stretch; font-family: var(--mono); font-size: 11px; color: var(--fg-faint);
   display: flex; gap: 8px; align-items: baseline; }
@@ -392,6 +403,17 @@ const API = {
   post: (p, body) => API.json(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }),
   del: p => API.json(p, { method: 'DELETE' }),
 };
+
+/* глазик: показать/скрыть ключ в форме (настройки, подключения) */
+document.addEventListener('click', e => {
+  const b = e.target.closest('.eye');
+  if (!b) return;
+  const inp = b.parentElement.querySelector('input');
+  if (!inp) return;
+  const show = inp.type === 'password';
+  inp.type = show ? 'text' : 'password';
+  b.textContent = show ? '🙈' : '👁';
+});
 
 function toast(text, kind) {
   const box = $('#toasts');
@@ -875,14 +897,21 @@ function openChat(opts) {
           <span class="grow"></span>
           <button class="btn icon" data-act="new-session" title="Сбросить в новую сессию">⟲</button>
         </div>
-        <div class="chat-log"><div class="empty">Задача агенту — внизу. Стриминг: ходы, инструменты, навыки.</div></div>
+        <div class="chat-log"><div class="empty">Задача агенту — внизу. Стриминг: ходы, инструменты, навыки.
+          <div class="chips">
+            <button type="button" class="chip-x">Разбери структуру репозитория</button>
+            <button type="button" class="chip-x">Напиши Python-скрипт и запусти</button>
+            <button type="button" class="chip-x">Почини падающие тесты</button>
+            <button type="button" class="chip-x">Найди TODO и оформи коммит</button>
+          </div>
+        </div></div>
         <div class="chat-input">
           <textarea rows="2" placeholder="Задача для агента… (Enter — отправить · Shift+Enter — перенос строки)"></textarea>
           <button class="btn icon stop" data-act="stop" title="Прервать стриминг" style="display:none">■</button>
           <button class="btn primary" data-act="send" title="Отправить — Enter">▶</button>
         </div>
       </div>`,
-    footHtml: `<span data-f="session">сессия: —</span><span data-f="turns">ходы: 0</span>
+    footHtml: `<span data-f="session">сессия: —</span><span data-f="turns">ходы: 0</span><span data-f="time"></span>
       <span class="grow"></span><span data-f="tokens">токены: 0</span><span data-f="skill"></span>`,
     onShown(w) {
       const sel = $('.chat-bot', w.el);
@@ -977,6 +1006,11 @@ function openChat(opts) {
           } catch (e) { toast(e.message, 'err'); }
         });
       })();
+      $$('.chip-x', w.el).forEach(c => c.addEventListener('click', () => {
+        ta.value = c.textContent;
+        grow();
+        ta.focus();
+      }));
       $('[data-act=stop]', w.el).addEventListener('click', () => { if (w.ac) w.ac.abort(); });
       w.onClose = () => { if (w.ac) w.ac.abort(); };
       $('[data-act=new-session]', w.el).addEventListener('click', () => {
@@ -991,6 +1025,50 @@ function openChat(opts) {
     },
   });
   return w;
+}
+
+/* мини-markdown для финальных ответов: escape-first (XSS-safe), затем
+   ```-блоки, `код`, **жирный**, *курсив*, [ссылки], заголовки, списки */
+function mdToHtml(src) {
+  const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const inline = s => esc(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
+      '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  const out = [];
+  let list = null;
+  const closeList = () => { if (list) { out.push('</' + list + '>'); list = null; } };
+  const lines = String(src).split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const L = lines[i];
+    if (/^```/.test(L)) {
+      closeList();
+      const lang = L.slice(3).trim();
+      const code = [];
+      let j = i + 1;
+      while (j < lines.length && !/^```/.test(lines[j])) { code.push(lines[j]); j++; }
+      i = j;
+      out.push('<pre class="md-code">' + (lang ? '<span class="md-lang">' + esc(lang) + '</span>' : '')
+        + esc(code.join('\n')) + '</pre>');
+      continue;
+    }
+    const h = L.match(/^(#{1,4})\s+(.*)$/);
+    if (h) { closeList(); const lv = h[1].length + 1; out.push('<h' + lv + '>' + inline(h[2]) + '</h' + lv + '>'); continue; }
+    const ul = L.match(/^\s*[-•]\s+(.*)$/), ol = L.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (ul || ol) {
+      const want = ul ? 'ul' : 'ol';
+      if (list !== want) { closeList(); out.push('<' + want + '>'); list = want; }
+      out.push('<li>' + inline((ul || ol)[1]) + '</li>');
+      continue;
+    }
+    closeList();
+    if (L.trim()) out.push('<p>' + inline(L) + '</p>');
+  }
+  closeList();
+  return out.join('');
 }
 
 /* стриминг NDJSON: узлы лога переиспользуются, cap 500 (память O(1));
@@ -1040,6 +1118,8 @@ async function sendChat(w) {
   const aMsg = chatMsg(w, 'assistant streaming', '');
   let aText = '';
   const foot = q => $('[data-f="' + q + '"]', w.el);
+  w._t0 = performance.now();
+  foot('time').textContent = '';
   try {
     const r = await fetch('/api/v1/chat', {
       method: 'POST',
@@ -1105,6 +1185,7 @@ async function sendChat(w) {
             foot('session').textContent = 'сессия: ' + ev.session;
             foot('turns').textContent = 'ходы: ' + ev.turns;
             foot('tokens').textContent = 'токены: ' + ev.tokens + (ev.budget_hit ? ' (бюджет!)' : '');
+            foot('time').textContent = 'время: ' + ((performance.now() - (w._t0 || performance.now())) / 1000).toFixed(1) + 'с';
             if (ev.bot) foot('skill').textContent = 'бот: ' + ev.bot;
             chatEvline(w, 'итог', ev.done ? 'skill' : 'err',
               'done=' + ev.done + (ev.oracle ? ' oracle=' + ev.oracle.pass : '') +
@@ -1126,6 +1207,8 @@ async function sendChat(w) {
   } finally {
     aMsg.classList.remove('streaming');
     if (aText && aText.trim()) {
+      aMsg.classList.add('md');
+      aMsg.innerHTML = mdToHtml(aText);
       const cp = el('button', 'copy', '⧉');
       cp.type = 'button';
       cp.title = 'Скопировать ответ';
@@ -1297,6 +1380,18 @@ function botForm(w, existing) {
 }
 
 /* ═══════════════ Сессии ═══════════════ */
+function relTime(ts) {
+  if (!ts) return '—';
+  if (ts > 1e17) ts = ts / 1e9; // session.created в наносекундах
+  const d = Date.now() / 1000 - ts, m = Math.floor(d / 60), h = Math.floor(m / 60), dd = Math.floor(h / 24);
+  if (d < 60) return 'только что';
+  if (m < 60) return m + ' мин назад';
+  if (h < 24) return h + ' ч назад';
+  if (dd < 30) return dd + ' дн назад';
+  return new Date(ts * 1000).toLocaleDateString();
+}
+function fmtTok(n) { return n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k' : String(n); }
+
 function openSessionsWindow() {
   return createWindow({
     id: 'sessions', title: 'Сессии агента', sub: 'JSONL · resume · удаление', w: 780, h: 480,
@@ -1343,21 +1438,21 @@ function paintSessions(w) {
   list.innerHTML = '';
   if (!sessions.length) { list.appendChild(el('div', 'empty', all.length ? 'Ничего не найдено по фильтру.' : 'Сессий пока нет — запустите чат.')); return; }
     const tbl = el('table', 'tbl');
-    tbl.innerHTML = `<thead><tr><th>Сессия</th><th>Ходы</th><th>Сообщ.</th><th class="num">Токены</th><th>Провайдер</th><th>Статус</th><th style="width:190px"></th></tr></thead>`;
+    tbl.innerHTML = `<thead><tr><th>Сессия</th><th>Ходы</th><th>Сообщ.</th><th class="num">Токены</th><th>Провайдер</th><th>Создана</th><th>Статус</th><th style="width:190px"></th></tr></thead>`;
     const tb = el('tbody');
     sessions.forEach(s => {
       const tr = el('tr');
       tr.innerHTML = `
         <td class="mono">${esc(s.id)}</td>
-        <td class="num">${s.turns}</td><td class="num">${s.messages}</td><td class="num">${s.tokens}</td>
+        <td class="num">${s.turns}</td><td class="num">${s.messages}</td><td class="num" title="${s.tokens}">${fmtTok(s.tokens)}</td>
         <td class="dim">${esc(s.provider || '—')}</td>
+        <td class="dim" title="${s.created ? new Date(s.created * 1000).toLocaleString() : ''}">${relTime(s.created)}</td>
         <td>${s.done ? '<span class="badge ok">done</span>' : '<span class="badge warn">активна</span>'}</td>
         <td><div style="display:flex;gap:6px;justify-content:flex-end">
           <button class="btn" data-act="view">Смотреть</button>
           <button class="btn primary" data-act="resume">Продолжить</button>
           <button class="btn danger icon" data-act="del" title="Удалить">✕</button>
         </div></td>`;
-      tr.setAttribute('title', 'создана: ' + (s.created ? new Date(s.created * 1000).toLocaleString() : '—'));
       $('[data-act=resume]', tr).addEventListener('click', () =>
         openChat({ session: s.id, autosend: '', bot: null, singleFocus: false }));
       $('[data-act=view]', tr).addEventListener('click', () => openSessionView(s.id));
@@ -1810,7 +1905,7 @@ async function renderConnections(w) {
       reg.innerHTML = `
         <div class="form-2col">
           <div class="field"><label>${svc.id === 'gemini' ? 'Ключ AI Studio' : svc.id === 'claude' ? 'OAuth-токен (sk-ant-oat01-…)' : svc.id === 'opencode' ? 'Ключ OpenCode Go/Zen (personal API key)' : svc.id === 'google' ? 'Google-токен (для пары: access|refresh)' : 'Токен учётки (для пары: access|refresh)'}</label>
-            <input type="password" spellcheck="false" autocomplete="off" data-f="token" placeholder="вставьте сюда"></div>
+            <div style="display:flex;gap:6px;align-items:center"><input type="password" spellcheck="false" autocomplete="off" data-f="token" placeholder="вставьте сюда" style="flex:1;min-width:0"><button type="button" class="btn icon eye" title="Показать/скрыть">👁</button></div></div>
           ${svc.id === 'chatgpt' ? '<div class="field"><label>ChatGPT-Account-Id (опционально)</label><input type="text" data-f="account_id" placeholder="account_id из auth.json"></div>' : ''}
         </div>
         <div style="display:flex;gap:8px"><button class="btn primary" data-act="save">Подключить</button>
@@ -1917,7 +2012,7 @@ async function renderProviderCfg(w) {
                  placeholder="claude://claude-sonnet-4-5 · codex://gpt-5-codex · gemini://gemini-2.5-pro · zen://gpt-5.3-codex · google://gemini-2.5-pro · openai://gpt-4o-mini · local://qwen@http://127.0.0.1:8080/v1"
                  value="${esc(p.override || '')}"></div>
         <div class="field"><label>Ключ провайдера (вставить сюда)</label>
-          <input type="password" data-f="apikey" spellcheck="false" autocomplete="off" placeholder="sk-…"></div>
+          <div style="display:flex;gap:6px;align-items:center"><input type="password" data-f="apikey" spellcheck="false" autocomplete="off" placeholder="sk-…" style="flex:1;min-width:0"><button type="button" class="btn icon eye" title="Показать/скрыть">👁</button></div></div>
       </div>
       <div class="field"><label>Куда записать ключ</label>
         <select data-f="keyname" style="background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:6px 8px;width:100%">

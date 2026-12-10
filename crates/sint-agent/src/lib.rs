@@ -225,6 +225,9 @@ pub struct Agent {
     pub approver: Option<Approver>,
     /// Длина истории на последнем checkpoint (для undo). None — checkpoint'а нет.
     last_checkpoint: Option<usize>,
+    /// Внешняя отмена (GUI ставит при разрыве соединения): run() завершается
+    /// на ближайшей границе хода/тул-колла, токены не расходуются дальше.
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Agent {
@@ -384,6 +387,7 @@ impl Agent {
             sxp,
             approver: None,
             last_checkpoint: None,
+            cancel: None,
         };
         if fresh {
             agent.save_event(&serde_json::json!({
@@ -533,6 +537,11 @@ impl Agent {
     // ━━━━━━━━━━ основной цикл ━━━━━━━━━━
 
     /// Запустить задачу в сессии. `sink` получает события по мере хода.
+    /// Установить флаг отмены. См. поле `cancel`.
+    pub fn set_cancel(&mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.cancel = Some(flag);
+    }
+
     pub fn run(
         &mut self,
         user_prompt: &str,
@@ -590,9 +599,18 @@ impl Agent {
         let mut final_text = String::new();
         let mut turn: u32 = 0;
         let mut limit_hit = false;
+        let mut cancelled = false;
         let mut tool_seq: Vec<(String, String)> = Vec::new();
 
         while turn < self.cfg.max_turns {
+            if self
+                .cancel
+                .as_ref()
+                .is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed))
+            {
+                cancelled = true;
+                break;
+            }
             turn += 1;
             self.session.turns = turn;
             sink(AgentEvent::TurnStart(turn));
@@ -646,6 +664,14 @@ impl Agent {
 
             let mut task_done = false;
             for tc in calls {
+                if self
+                    .cancel
+                    .as_ref()
+                    .is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed))
+                {
+                    cancelled = true;
+                    break;
+                }
                 sink(AgentEvent::ToolCall {
                     name: tc.name.clone(),
                     arguments: tc.arguments.clone(),
@@ -720,6 +746,10 @@ impl Agent {
             limit_hit = true;
             final_text = String::new();
         }
+        if cancelled {
+            final_text = "выполнение прервано (отмена)".into();
+            sink(AgentEvent::Final(final_text.clone()));
+        }
 
         // Финальный детерминированный Oracle по контракту (если привязан).
         let oracle = match &self.contract {
@@ -737,7 +767,9 @@ impl Agent {
         };
 
         let success = done && oracle.as_ref().map(|o| o.pass).unwrap_or(true);
-        let note = if limit_hit {
+        let note = if cancelled {
+            format!("сессия {} прервана по запросу клиента", self.session.id)
+        } else if limit_hit {
             format!(
                 "сессия {} остановлена по лимиту ходов ({})",
                 self.session.id, self.cfg.max_turns
