@@ -5,9 +5,40 @@ use crate::{arg_bool, arg_str, arg_usize, obj_schema, skip_dir, Tool, ToolCtx, T
 use serde_json::{json, Value};
 use std::io::Read as _;
 
-/// `bash` — исполнение команды в корне workspace: `bash -c`, очищенная среда,
-/// тайм-аут, лимит вывода, чтение stdout/stderr в потоках (нет дедлоков на
-/// больших выводах).
+/// Программа и аргументы запуска shell для данной ОС. На Windows bash обычно
+/// отсутствует — инструмент исполняет PowerShell; на unix — bash.
+pub fn shell_program(os: &str) -> (&'static str, Vec<&'static str>) {
+    if os == "windows" {
+        (
+            "powershell.exe",
+            vec![
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+            ],
+        )
+    } else {
+        ("bash", vec!["-c"])
+    }
+}
+
+fn shell_program_current() -> (&'static str, Vec<&'static str>) {
+    shell_program(std::env::consts::OS)
+}
+
+fn shell_param_desc() -> &'static str {
+    if cfg!(windows) {
+        "Команда для PowerShell (powershell.exe -NoProfile -Command)"
+    } else {
+        "Команда для bash -c"
+    }
+}
+
+/// `bash` — исполнение команды в корне workspace: bash на unix, PowerShell на
+/// Windows; очищенная среда, тайм-аут, лимит вывода, чтение stdout/stderr в
+/// потоках (нет дедлоков на больших выводах).
 pub struct BashTool;
 
 impl Tool for BashTool {
@@ -15,12 +46,16 @@ impl Tool for BashTool {
         "bash"
     }
     fn description(&self) -> &str {
-        "Исполнить shell-команду в корне workspace. Возвращает exit-код и объединённый stdout/stderr."
+        if cfg!(windows) {
+            "Исполнить PowerShell-команду в корне workspace (powershell.exe -NoProfile -Command). Синтаксис PowerShell: Get-ChildItem вместо ls, Test-Path вместо test -f, Select-String вместо grep; цепочки — через ;."
+        } else {
+            "Исполнить shell-команду в корне workspace. Возвращает exit-код и объединённый stdout/stderr."
+        }
     }
     fn parameters(&self) -> Value {
         obj_schema(
             json!({
-                "command": {"type": "string", "description": "Команда для bash -c"},
+                "command": {"type": "string", "description": shell_param_desc()},
                 "timeout_s": {"type": "integer", "description": "Тайм-аут, сек (по умолчанию из контекста)"}
             }),
             &["command"],
@@ -46,21 +81,35 @@ pub fn run_bash(
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    let mut child = match Command::new("bash")
-        .arg("-c")
-        .arg(cmd)
-        .current_dir(root)
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HOME", root.display().to_string())
-        .env("LANG", "C.UTF-8")
-        .env("PYTHONHASHSEED", "0")
+    let (program, mut sargs) = shell_program_current();
+    sargs.push(cmd);
+    let mut builder = Command::new(program);
+    for a in &sargs {
+        builder.arg(a);
+    }
+    builder.current_dir(root).env_clear();
+    builder.env("PATH", std::env::var("PATH").unwrap_or_default());
+    builder.env("PYTHONHASHSEED", "0");
+    if program != "bash" {
+        // Windows: PowerShell нужны SystemRoot/TEMP; USERPROFILE = workspace.
+        builder.env("USERPROFILE", root.display().to_string());
+        for k in ["SystemRoot", "TEMP", "TMP", "PATHEXT", "COMSPEC"] {
+            if let Ok(v) = std::env::var(k) {
+                builder.env(k, v);
+            }
+        }
+    } else {
+        builder
+            .env("HOME", root.display().to_string())
+            .env("LANG", "C.UTF-8");
+    }
+    let mut child = match builder
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
     {
         Ok(c) => c,
-        Err(e) => return ToolResult::err(format!("bash: не удалось запустить: {e}")),
+        Err(e) => return ToolResult::err(format!("{program}: не удалось запустить: {e}")),
     };
 
     let _out = String::new();
@@ -96,14 +145,14 @@ pub fn run_bash(
                 }
                 std::thread::sleep(Duration::from_millis(25));
             }
-            Err(e) => return ToolResult::err(format!("bash: ожидание: {e}")),
+            Err(e) => return ToolResult::err(format!("{program}: ожидание: {e}")),
         }
     }
     let stdout = t_out.join().unwrap_or_default();
     let stderr = t_err.join().unwrap_or_default();
     if timed_out {
         return ToolResult::err(format!(
-            "bash: тайм-аут {timeout_s}s; частичный вывод:\n{}",
+            "{program}: тайм-аут {timeout_s}s; частичный вывод:\n{}",
             crate::cap(&format!("{stdout}{stderr}"), max_output)
         ));
     }
@@ -470,5 +519,23 @@ mod tests {
             !w.run(&json!({"path": "../out.txt", "content": "x"}), &ctx)
                 .ok
         );
+    }
+}
+
+#[cfg(test)]
+mod shell_program_tests {
+    use super::shell_program;
+
+    #[test]
+    fn per_os() {
+        let (p, a) = shell_program("windows");
+        assert_eq!(p, "powershell.exe");
+        assert!(a.contains(&"-Command"));
+        assert!(a.contains(&"-NoProfile"));
+        assert!(a.contains(&"-NonInteractive"));
+        let (p, a) = shell_program("linux");
+        assert_eq!(p, "bash");
+        assert_eq!(a, vec!["-c"]);
+        assert_eq!(shell_program("macos").0, "bash");
     }
 }

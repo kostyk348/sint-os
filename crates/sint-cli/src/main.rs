@@ -1317,6 +1317,7 @@ fn cmd_skills(op: SkillsOp) -> i32 {
     match op {
         SkillsOp::List { workspace } => {
             let dir = workspace.join(".sint").join("skills");
+            let _ = sint_skills::ensure_defaults(&dir);
             let (skills, _) = sint_skills::load_dir(&dir);
             if skills.is_empty() {
                 println!(
