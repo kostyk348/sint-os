@@ -927,6 +927,7 @@ pub fn handle<W: std::io::Write>(
                     "triggers": s.triggers, "tools": s.tools,
                     "version": s.version, "enabled": s.enabled,
                     "uses": s.stats.uses, "ok": s.stats.ok, "fail": s.stats.fail,
+                    "source": s.source,
                 })).collect::<Vec<_>>(),
                 "issues": issues,
             })))
@@ -971,6 +972,7 @@ pub fn handle<W: std::io::Write>(
                     "tools": s.tools, "version": s.version,
                     "enabled": s.enabled,
                     "uses": s.stats.uses, "ok": s.stats.ok, "fail": s.stats.fail,
+                    "source": s.source,
                     "instructions": s.instructions,
                 }))),
                 None => Some(err(404, "навык не найден")),

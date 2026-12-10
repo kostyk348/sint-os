@@ -1747,7 +1747,7 @@ function paintSkills(w) {
       const tr = el('tr', 'rowbtn');
       tr.title = 'клик — просмотр навыка';
       tr.addEventListener('click', () => openSkillView(s.name));
-      tr.innerHTML = `<td><b>${esc(s.name)}</b><div class="dim" style="font-size:11px">${esc(s.description || '')}</div></td>
+      tr.innerHTML = `<td><b>${esc(s.name)}</b> ${s.source && s.source !== 'авто' ? `<span class="badge">${esc(s.source)}</span>` : ''}<div class="dim" style="font-size:11px">${esc(s.description || '')}</div></td>
         <td class="mono dim">${esc((s.triggers || []).join(' · '))}</td>
         <td class="num">${s.version}</td>
         <td class="num">${s.ok}/${s.fail}</td>
@@ -1787,6 +1787,7 @@ async function openSkillView(name) {
   const meta = el('div', 'skill-meta');
   meta.innerHTML = `<span class="badge ${s.enabled ? 'ok' : ''}">${s.enabled ? 'вкл' : 'выкл'}</span>
     <span class="badge">v${s.version}</span>
+    <span class="badge">${esc(s.source || 'авто')}</span>
     <span class="badge">${s.uses || 0} запусков · ${s.ok || 0}✓ / ${s.fail || 0}✗</span>
     ${(s.tools || []).length ? '<span class="badge">инструменты: ' + esc(s.tools.join(', ')) + '</span>' : ''}
     ${(s.triggers || []).length ? '<div class="hint" style="flex-basis:100%">триггеры: ' + esc(s.triggers.join(' · ')) + '</div>' : ''}
