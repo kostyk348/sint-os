@@ -18,7 +18,9 @@ use crate::bots::{self, Bot};
 use sint_agent::{Agent, AgentConfig, AgentEvent, ProviderFactory};
 use sint_llm::{KeyStore, Provider};
 use sint_skills::{
-    load_dir as skills_load, set_enabled as skill_set_enabled, Router as SkillsRouter,
+    doctor as skills_doctor, lint_skill as skills_lint, load_dir as skills_load,
+    remove as skills_remove, sanitize_name as skills_sanitize, save as skills_save,
+    set_enabled as skill_set_enabled, Router as SkillsRouter,
 };
 
 /// Конфигурация сервера.
@@ -428,7 +430,7 @@ impl CancelHandle {
     /// `stop` — сигнал завершения прогона: получив его (или потеряв
     /// отправителя), поток дропает клон сокета, и клиент видит EOF.
     /// Без этого клон держал бы соединение открытым после ответа.
-    pub fn watch_tcp(&self, mut probe: std::net::TcpStream, stop: std::sync::mpsc::Receiver<()>) {
+    pub fn watch_tcp(&self, probe: std::net::TcpStream, stop: std::sync::mpsc::Receiver<()>) {
         let flag = self.flag.clone();
         let _ = probe.set_read_timeout(Some(std::time::Duration::from_millis(300)));
         std::thread::spawn(move || {
@@ -938,10 +940,84 @@ pub fn handle<W: std::io::Write>(
             if name.is_empty() {
                 return Some(err(400, "нужно поле name"));
             }
+            // Обновление контента (description/instructions/triggers) —
+            // пересмотр навыка из GUI: версия растёт, статистика живёт.
+            let wants_update = body.get("description").is_some()
+                || body.get("instructions").is_some()
+                || body.get("triggers").is_some();
+            if wants_update {
+                let (skills, _) = skills_load(&dir);
+                let Some(mut s) = skills.into_iter().find(|s| s.name == name) else {
+                    return Some(err(404, "навык не найден"));
+                };
+                if let Some(d) = body["description"].as_str() {
+                    s.description = d.chars().take(200).collect();
+                }
+                if let Some(i) = body["instructions"].as_str() {
+                    s.instructions = i.chars().take(16000).collect();
+                }
+                if let Some(t) = body["triggers"].as_array() {
+                    let mut trig: Vec<String> = t
+                        .iter()
+                        .filter_map(|x| x.as_str())
+                        .map(|x| x.trim().chars().take(40).collect::<String>())
+                        .filter(|x| !x.is_empty())
+                        .take(6)
+                        .collect();
+                    trig.sort();
+                    trig.dedup();
+                    s.triggers = trig;
+                }
+                let rejects: Vec<_> = skills_lint(&s)
+                    .into_iter()
+                    .filter(|i| i.starts_with("reject"))
+                    .collect();
+                if !rejects.is_empty() {
+                    return Some(err(400, &rejects.join("; ")));
+                }
+                s.version += 1;
+                return match skills_save(&dir, &s) {
+                    Ok(_) => Some(ok(
+                        json!({"ok": true, "name": s.name, "version": s.version}),
+                    )),
+                    Err(e) => Some(err(500, &e)),
+                };
+            }
             match skill_set_enabled(&dir, name, body["enabled"].as_bool().unwrap_or(true)) {
                 Ok(()) => Some(ok(json!({"ok": true, "name": name}))),
                 Err(e) => Some(err(400, &e)),
             }
+        }
+        // Удаление плохого навыка из GUI (штатные пересеются при рестарте).
+        ("DELETE", "/skills") => {
+            let dir = skills_dir(ctx);
+            let name = query_param("name").unwrap_or_default();
+            if name.is_empty() || name.contains('/') || name.contains("..") {
+                return Some(err(400, "нужно поле name"));
+            }
+            let safe = skills_sanitize(&name);
+            if skills_remove(&dir, &safe) {
+                Some(ok(json!({"ok": true, "deleted": safe})))
+            } else {
+                Some(err(404, "навык не найден"))
+            }
+        }
+        // Doctor: битые манифесты, коллизии триггеров, «спящие чемпионы»
+        // + линт-замечания по каждому навыку (уроки без структуры и т.п.).
+        ("GET", "/skills/doctor") => {
+            let dir = skills_dir(ctx);
+            let _ = sint_skills::ensure_defaults(&dir);
+            let (skills, _) = skills_load(&dir);
+            let lint: Vec<serde_json::Value> = skills
+                .iter()
+                .filter(|s| !skills_lint(s).is_empty())
+                .map(|s| json!({"name": s.name, "issues": skills_lint(s)}))
+                .collect();
+            Some(ok(json!({
+                "issues": skills_doctor(&dir),
+                "lint": lint,
+                "total": skills.len(),
+            })))
         }
         ("GET", "/skills/router") => {
             // Прогон роутера по пробной фразе (?prompt=...): видно, что
