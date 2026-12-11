@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SINT-OS · GUI v4.6</title>
+<title>SINT-OS · GUI v4.7</title>
 <style>
 /* ━━━━━━━━━━━ дизайн-система v1.0: токены, тёмная/светлая темы ━━━━━━━━━━━ */
 :root {
@@ -1218,6 +1218,9 @@ async function sendChat(w) {
             chatEvline(w, ev.ok ? 'ok' : 'err', ev.ok ? 'skill' : 'err',
               ev.name + ' → ' + String(ev.output || '').slice(0, 400));
             break;
+          case 'memory':
+            chatEvline(w, 'память', 'skill', 'припомнено записей: ' + ev.count + ' (' + ev.injected_tokens + ' ток.)');
+            break;
           case 'skill':
             chatEvline(w, 'навык', 'skill', ev.name + ' активирован (инъекция ' + ev.injected_tokens + ' ток.)');
             foot('skill').textContent = 'навык: ' + ev.name;
@@ -1944,6 +1947,129 @@ async function openSkillEdit(name) {
   } catch {}
 }
 
+/* ═══════════════ Память проекта (Alt+M): факты, решения, предпочтения ═══════════════ */
+const MEM_KIND_RU = { fact: 'факт', decision: 'решение', preference: 'предпочтение' };
+
+function openMemoryWindow() {
+  return createWindow({
+    id: 'memory', title: 'Память', sub: 'что проект помнит между сессиями', w: 620, h: 500,
+    html: `<div class="pane">
+        <div class="toolbar">
+          <input type="text" data-f="probe" placeholder="О чём спросим? Что вспомнится агенту?" style="flex:1;min-width:140px">
+          <button class="btn" data-act="probe" title="Проба припоминания: top-K со скорами">Что вспомню</button>
+          <button class="btn primary" data-act="add" title="Новая запись: факт / решение / предпочтение">+ Запись</button>
+        </div>
+        <div class="toolbar">
+          <span class="hint" data-region="hint"></span>
+        </div>
+        <div data-region="form" style="display:none;border-bottom:1px solid var(--border);padding:10px 12px;max-height:52%;overflow:auto"></div>
+        <div class="pane-scroll" data-region="list"></div>
+      </div>`,
+    onShown(w) {
+      renderMemory(w);
+      $('[data-act=probe]', w.el).addEventListener('click', () => probeMemory(w));
+      $('[data-f=probe]', w.el).addEventListener('keydown', e => { if (e.key === 'Enter') probeMemory(w); });
+      $('[data-act=add]', w.el).addEventListener('click', () => memoryForm(w, null));
+    },
+  });
+}
+
+function memKindBadge(k) {
+  const ru = MEM_KIND_RU[k] || k;
+  const cls = k === 'decision' ? 'ok' : (k === 'preference' ? 'warn' : '');
+  return `<span class="badge ${cls}">${esc(ru)}</span>`;
+}
+
+async function renderMemory(w) {
+  const list = $('[data-region=list]', w.el);
+  if (!list) return;
+  list.innerHTML = '<div class="empty"><span class="spin"></span></div>';
+  let d;
+  try { d = await API.get('/api/v1/memory'); }
+  catch (e) { list.innerHTML = ''; list.appendChild(el('div', 'empty', 'Память недоступна: ' + e.message)); return; }
+  const hint = $('[data-region=hint]', w.el);
+  if (hint) hint.textContent = d.memories.length
+    ? d.memories.length + ' записей · инъекция top-' + d.memories.length + ' при совпадении с промптом'
+    : 'память пуста — агент заполнит её сам (memory_save), или добавьте первую запись';
+  list.innerHTML = '';
+  if (!d.memories.length) {
+    list.appendChild(el('div', 'empty', 'Пока ничего не записано. Формат: факт / решение / предпочтение.'));
+    return;
+  }
+  for (const m of d.memories) {
+    const row = el('div', 'mem-row');
+    row.style.cssText = 'padding:8px 10px;border-bottom:1px solid var(--border);cursor:default';
+    const dt = m.updated ? new Date(m.updated * 1000).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) : '';
+    row.innerHTML = `<div style="display:flex;gap:6px;align-items:baseline">${memKindBadge(m.kind)}
+        <b>${esc(m.title)}</b>
+        <span class="hint" style="margin-left:auto;white-space:nowrap">${m.hits}× · ${esc(dt)}</span>
+        <button class="btn danger icon" data-act="forget" title="Забыть запись">✕</button></div>
+      <div style="margin-top:2px">${esc(m.body.length > 200 ? m.body.slice(0, 200) + '…' : m.body)}</div>
+      ${(m.tags || []).length ? '<div class="hint" style="margin-top:2px">' + m.tags.map(t => '#' + esc(t)).join(' ') + '</div>' : ''}`;
+    $('[data-act=forget]', row).addEventListener('click', async () => {
+      if (!confirm('Забыть «' + m.title + '»?')) return;
+      try {
+        await API.del('/api/v1/memory?id=' + encodeURIComponent(m.id));
+        toast('Запись забыта', 'ok');
+        renderMemory(w);
+      } catch (e) { toast(e.message, 'err'); }
+    });
+    row.addEventListener('dblclick', () => memoryForm(w, m));
+    list.appendChild(row);
+  }
+}
+
+async function probeMemory(w) {
+  const q = $('[data-f=probe]', w.el).value.trim();
+  const hint = $('[data-region=hint]', w.el);
+  if (!q) { if (hint) hint.textContent = 'введите пробную фразу'; return; }
+  try {
+    const d = await API.get('/api/v1/memory/probe?prompt=' + encodeURIComponent(q));
+    if (hint) hint.textContent = d.hits.length
+      ? 'вспомнится: ' + d.hits.map(h => h.title + ' (' + h.score + ')').join(' · ')
+      : 'на эту фразу ничего не вспомнится';
+  } catch (e) { if (hint) hint.textContent = 'проба недоступна: ' + e.message; }
+}
+
+/* Форма записи (создание/редактирование по двойному клику). */
+function memoryForm(w, m) {
+  const form = $('[data-region=form]', w.el);
+  if (!form) return;
+  form.style.display = 'block';
+  const sel = (kinds) => kinds.map(k => `<option value="${k}" ${m && m.kind === k ? 'selected' : ''}>${MEM_KIND_RU[k] || k}</option>`).join('');
+  const kinds = ['fact', 'decision', 'preference'];
+  form.innerHTML = `
+    <div class="field"><label>Название</label>
+      <input type="text" data-f="title" maxlength="100" value="${esc(m ? m.title : '')}" placeholder="напр. Выбор БД проекта"></div>
+    <div style="display:flex;gap:8px">
+      <div class="field" style="flex:0 0 auto"><label>Вид</label><select data-f="kind">${sel(kinds)}</select></div>
+      <div class="field" style="flex:1"><label>Теги — через запятую</label>
+        <input type="text" data-f="tags" value="${esc(m ? (m.tags || []).join(', ') : '')}" placeholder="бд, postgres"></div>
+    </div>
+    <div class="field"><label>Суть (20–2000 символов)</label>
+      <textarea data-f="body" rows="4">${esc(m ? m.body : '')}</textarea></div>
+    <div style="display:flex;gap:8px">
+      <button class="btn primary" data-act="save">${m ? 'Сохранить' : 'Запомнить'}</button>
+      <button class="btn" data-act="cancel">Отмена</button>
+    </div>`;
+  $('[data-act=cancel]', form).addEventListener('click', () => { form.style.display = 'none'; });
+  $('[data-act=save]', form).addEventListener('click', async () => {
+    const body = {
+      title: $('[data-f=title]', form).value,
+      kind: $('[data-f=kind]', form).value,
+      tags: $('[data-f=tags]', form).value.split(',').map(x => x.trim()).filter(Boolean),
+      body: $('[data-f=body]', form).value,
+    };
+    if (m) body.id = m.id;
+    try {
+      await API.post('/api/v1/memory', body);
+      toast(m ? 'Запись обновлена' : 'Запомнено', 'ok');
+      form.style.display = 'none';
+      renderMemory(w);
+    } catch (e) { toast(e.message, 'err'); }
+  });
+}
+
 /* ═══════════════ SXP ═══════════════ */
 function openSxpWindow() {
   return createWindow({
@@ -2567,7 +2693,7 @@ const HOTKEYS = [
   ['Ctrl+K', 'переключатель окон (быстрый фокус)'],
   ['Alt+C / Alt+B', 'новый чат / окно ботов'],
   ['Alt+S / Alt+R', 'сессии / прогоны (.eml)'],
-  ['Alt+N / Alt+X / Alt+G / Alt+U', 'навыки / SXP-серверы / SXP-гайд / расход'],
+  ['Alt+N / Alt+M / Alt+X / Alt+G / Alt+U', 'навыки / память / SXP-серверы / SXP-гайд / расход'],
   ['Alt+P / Alt+L', 'настройки · подключения (Claude/ChatGPT/Gemini/OpenCode)'],
   ['Alt+1…9', 'фокус окна по номеру в доке'],
   ['Ctrl+= · Ctrl+− · Ctrl+0', 'зум холста + / − / сброс'],
@@ -2579,6 +2705,7 @@ const HOTKEYS = [
   ['клик по навыку', 'просмотр SKILL.md: ✎ пересмотреть рецепт, ✕ удалить, вкл/выкл'],
   ['⚙ Ревизия в «Навыках»', 'битые манифесты, коллизии триггеров, что пересмотреть (линт)'],
   ['колесо/тачпад над окном', 'скролл содержимого окна; Ctrl+колесо — зум холста'],
+  ['двойной клик по записи памяти', 'редактирование; агент пополняет память тула memory_save'],
   ['двойной клик evline', 'скопировать строку лога чата'],
   ['двойной клик сессии', 'продолжить сессию (история грузится в чат)'],
   ['Ctrl+колесо · drag фона', 'зум к курсору · панорама'],
@@ -2682,6 +2809,7 @@ function initHotkeys() {
     if (alt && e.code === 'KeyS') { e.preventDefault(); openSessionsWindow(); return; }
     if (alt && e.code === 'KeyR') { e.preventDefault(); openRunsWindow(); return; }
     if (alt && e.code === 'KeyN') { e.preventDefault(); openSkillsWindow(); return; }
+    if (alt && e.code === 'KeyM') { e.preventDefault(); openMemoryWindow(); return; }
     if (alt && e.code === 'KeyX') { e.preventDefault(); openSxpWindow(); return; }
     if (alt && e.code === 'KeyG') { e.preventDefault(); openSxpGuide(); return; }
     if (alt && e.code === 'KeyU') { e.preventDefault(); openUsageWindow(); return; }

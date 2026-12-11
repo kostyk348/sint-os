@@ -10,6 +10,7 @@ members = [
     "crates/sint-oracles",
     "crates/sint-engine",
     "crates/sint-llm",
+    "crates/sint-memory",
     "crates/sint-tools",
     "crates/sint-skills",
     "crates/sint-sxp",
@@ -22,7 +23,7 @@ members = [
 exclude = ["src-tauri"]
 
 [workspace.package]
-version = "1.7.0"
+version = "1.8.0"
 edition = "2021"
 license = "MIT"
 authors = ["kostyk348"]

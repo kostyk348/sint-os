@@ -1,0 +1,11 @@
+[package]
+name = "sint-memory"
+version.workspace = true
+edition = "2021"
+description = "Долговременная память проекта SINT-OS: факты, решения, предпочтения"
+license = "MIT"
+
+[dependencies]
+sint-brev = { path = "../sint-brev" }
+sint-tools = { path = "../sint-tools" }
+serde_json = "1"

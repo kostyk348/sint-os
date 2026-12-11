@@ -11,6 +11,7 @@ name = "sxp-mini"
 path = "src/bin/sxp-mini.rs"
 
 [dependencies]
+sint-memory = { path = "../sint-memory" }
 sint-llm.workspace = true
 sint-skills.workspace = true
 sint-sxp.workspace = true
