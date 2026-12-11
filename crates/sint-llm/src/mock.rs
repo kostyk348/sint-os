@@ -83,6 +83,64 @@ impl MockProvider {
     }
 }
 
+impl MockProvider {
+    /// Сценарий «план»: ведёт план из трёх шагов, завершает.
+    pub fn plan_demo() -> Vec<MockTurn> {
+        vec![
+            MockTurn::calls(
+                "Составляю план из трёх шагов.",
+                vec![demo_call(
+                    "plan",
+                    r#"{"steps":[
+                    {"title":"Изучить задачу","status":"done"},
+                    {"title":"Написать решение","status":"in_progress"},
+                    {"title":"Проверить результат","status":"pending"}]}"#,
+                )],
+            ),
+            MockTurn::calls(
+                "Завершаю оставшиеся шаги.",
+                vec![demo_call(
+                    "plan",
+                    r#"{"steps":[
+                    {"title":"Изучить задачу","status":"done"},
+                    {"title":"Написать решение","status":"done"},
+                    {"title":"Проверить результат","status":"done"}]}"#,
+                )],
+            ),
+            MockTurn::calls(
+                "План выполнен полностью.",
+                vec![demo_call(
+                    "done",
+                    r#"{"summary":"план из 3 шагов выполнен: изучение, решение, проверка"}"#,
+                )],
+            ),
+        ]
+    }
+
+    /// Сценарий «субагент»: родитель делегирует task; потомок (та же фабрика,
+    /// свой экземпляр) на первом ходу тоже попробует task — и получит отказ
+    /// depth-гварда, после чего завершится. Проверяет и делегирование, и запрет
+    /// рекурсии в живом цикле.
+    pub fn task_demo() -> Vec<MockTurn> {
+        vec![
+            MockTurn::calls(
+                "Делегирую чтение субагенту.",
+                vec![demo_call(
+                    "task",
+                    r#"{"prompt":"Прочитай файл note.txt в корне workspace и верни его первую строку"}"#,
+                )],
+            ),
+            MockTurn::calls(
+                "Субагент всё прочитал.",
+                vec![demo_call(
+                    "done",
+                    r#"{"summary":"субагент прочитал note.txt: первая строка получена"}"#,
+                )],
+            ),
+        ]
+    }
+}
+
 impl Provider for MockProvider {
     fn name(&self) -> &str {
         "mock"

@@ -60,6 +60,9 @@ pub struct AgentConfig {
     pub max_turns: u32,
     /// Лимит ходов субагента (task).
     pub subagent_max_turns: u32,
+    /// Глубина вложенности: 0 — корневой агент (может делегировать task),
+    /// 1+ — субагент (task запрещён, ТЗ-2.0 §P2).
+    pub depth: u8,
     pub tool_timeout_s: u64,
     pub tool_max_output: usize,
     pub temperature: f64,
@@ -83,6 +86,7 @@ impl AgentConfig {
             approve: false,
             max_turns: 24,
             subagent_max_turns: 8,
+            depth: 0,
             tool_timeout_s: 60,
             tool_max_output: 8000,
             temperature: 0.7,
@@ -151,6 +155,12 @@ pub enum AgentEvent {
     SkillMatched { name: String, injected_tokens: u64 },
     /// Припомнены записи долговременной памяти.
     MemoryInjected { count: u32, injected_tokens: u64 },
+    /// План задачи обновлён (тул plan).
+    Plan { steps: Vec<sint_tools::PlanStep> },
+    /// Субагент начал работу (бюджет — max_turns потомка).
+    SubagentStart { prompt: String, budget: u32 },
+    /// Субагент завершил или упёрся в бюджет.
+    SubagentDone { done: bool, turns: u32, tokens: u64 },
     /// Запрошено подтверждение (approval-слой).
     ApprovalRequested { name: String, arguments: String },
     /// Финальный текст задачи.
@@ -728,6 +738,24 @@ impl Agent {
                         Ok(a) => (a, None),
                         Err(e) => (serde_json::json!({}), Some(e.to_string())),
                     };
+                // План: событие в стрим до исполнения (файл пишет PlanTool).
+                if tc.name == "plan" {
+                    let steps = sint_tools::steps_from_json(&args);
+                    if !steps.is_empty() {
+                        let done = sint_tools::done_count(&steps);
+                        sink(AgentEvent::Plan {
+                            steps: steps.clone(),
+                        });
+                        self.save_event(&serde_json::json!({
+                            "t": "plan",
+                            "steps": steps.iter().map(|s| serde_json::json!({
+                                "title": s.title, "status": s.status,
+                            })).collect::<Vec<_>>(),
+                            "done": done,
+                            "total": steps.len(),
+                        }));
+                    }
+                }
                 // Approval-слой: изменяющие и внешние инструменты требуют да/нет.
                 if self.cfg.approve
                     && (APPROVABLE.contains(&tc.name.as_str()) || tc.name.starts_with("sxp_"))
@@ -746,9 +774,14 @@ impl Agent {
                         continue;
                     }
                 }
-                // Субагент: task перехватывается до реестра (нужен фабричный провайдер).
+                // Субагент: task перехватывается до реестра (нужен фабричный
+                // провайдер). Рекурсия запрещена: глубина максимум 1 (ТЗ-2.0 §P2).
                 let result = if tc.name == "task" {
-                    self.run_subagent(&args, sink)
+                    if self.cfg.depth >= 1 {
+                        ToolResult::err("task: вложенные субагенты запрещены (глубина 1)")
+                    } else {
+                        self.run_subagent(&args, sink)
+                    }
                 } else {
                     // Guard whitelist'а навыка.
                     if let Some(list) = &allowed {
@@ -1032,7 +1065,7 @@ impl Agent {
     fn run_subagent(
         &mut self,
         args: &serde_json::Value,
-        _sink: &mut dyn FnMut(AgentEvent),
+        sink: &mut dyn FnMut(AgentEvent),
     ) -> ToolResult {
         let Some(prompt) = args.get("prompt").and_then(|v| v.as_str()) else {
             return ToolResult::err("task: нужен параметр prompt");
@@ -1044,14 +1077,25 @@ impl Agent {
         cfg.eml_dir = None;
         cfg.approve = false;
         cfg.skill_auto_create = false;
+        cfg.depth = self.cfg.depth.saturating_add(1);
         let factory = Arc::clone(&self.factory);
         let mut sub = match Agent::new(cfg, factory, sub_registry(), None) {
             Ok(a) => a,
             Err(e) => return ToolResult::err(format!("task: субагент не создан: {e}")),
         };
-        // Субагент молчит: его события не шумят в основной стрим.
+        // Субагент молчит внутри, но родителю видны границы и итог.
+        sink(AgentEvent::SubagentStart {
+            prompt: prompt.to_string(),
+            budget: self.cfg.subagent_max_turns,
+        });
         match sub.run(prompt, &mut |_| {}) {
             Ok(outcome) => {
+                self.session.tokens += outcome.tokens;
+                sink(AgentEvent::SubagentDone {
+                    done: outcome.done,
+                    turns: outcome.turns,
+                    tokens: outcome.tokens,
+                });
                 self.save_event(&serde_json::json!({
                     "t": "subagent",
                     "session": outcome.session_id,
@@ -1282,16 +1326,24 @@ impl Tool for SkillCreateToolDef {
 
 // ━━━━━━━━━━ реестры ━━━━━━━━━━
 
-/// Полный набор с task (субагенты).
+/// Полный набор: core + plan + task (субагенты).
 pub fn standard_registry() -> ToolRegistry {
     let mut r = sint_tools::default_registry();
+    r.register(Box::new(sint_tools::PlanTool));
     r.register(Box::new(TaskToolDef));
     r
 }
 
-/// Набор субагента: без task (запрет вложенности) — остальные те же.
+/// Набор субагента: только чтение (ТЗ-2.0 §P2) — пишет родитель.
 pub fn sub_registry() -> ToolRegistry {
-    sint_tools::default_registry()
+    let mut r = ToolRegistry::new();
+    r.register(Box::new(sint_tools::ReadFileTool));
+    r.register(Box::new(sint_tools::GlobTool));
+    r.register(Box::new(sint_tools::GrepTool));
+    r.register(Box::new(sint_tools::ListDirTool));
+    r.register(Box::new(sint_tools::OracleTool));
+    r.register(Box::new(sint_tools::DoneTool));
+    r
 }
 
 /// Декларация task для LLM; исполнение перехватывается в Agent::run.
@@ -1302,7 +1354,7 @@ impl Tool for TaskToolDef {
         "task"
     }
     fn description(&self) -> &str {
-        "Делегировать подзадачу субагенту (изолированная сессия, те же инструменты без task). Вернёт итог."
+        "Делегировать подзадачу субагенту (изолированная сессия, инструменты только для чтения). Вернёт итог."
     }
     fn parameters(&self) -> serde_json::Value {
         serde_json::json!({

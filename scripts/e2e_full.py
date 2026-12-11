@@ -2,6 +2,7 @@
 """E2E SINT-OS v1.5.9: против живых серверов (serve на :8938, :8939).
 Запуск: python3 scripts/e2e_full.py  → отчёт в download/e2e_report_v159.md
 """
+import glob
 import json, os, shutil, signal, subprocess, sys, time, urllib.request
 
 BASE = '/tmp/sint-e2e-159'
@@ -132,6 +133,36 @@ check('M4: забыть запись', st == 200 and '"forgotten"' in b, b[:100]
 st, b = req(ba, 'GET', '/api/v1/memory/probe?prompt=' + urllib.request.quote('postgres миграции'))
 check('M4b: после забывания пусто', st == 200 and '"hits":[]' in b, b[:100])
 
+# ━━ план и субагент (v1.9.0): живые серверы mock://plan и mock://task ━━
+WSC = BASE + '/c'
+pc = start(WSC, '127.0.0.1:8945', 'mock://plan')
+cbase = 'http://127.0.0.1:8945'
+check('P0: serve плана поднялся', wait_up(cbase) is not None, cbase)
+WSD = BASE + '/d'
+pd = start(WSD, '127.0.0.1:8946', 'mock://task')
+dbase = 'http://127.0.0.1:8946'
+check('P0b: serve субагента поднялся', wait_up(dbase) is not None, dbase)
+
+ev = stream_chat(cbase, {'task': 'выполни план из трёх шагов'})
+plans = [e for e in ev if e.get('t') == 'plan']
+check('P1: план — 2 события в стриме', len(plans) == 2, str(len(plans)))
+check('P1b: первый план 1/3', bool(plans) and plans[0].get('done') == 1 and plans[0].get('total') == 3, json.dumps(plans[0])[:110] if plans else '')
+check('P1c: финальный план 3/3', bool(plans) and plans[-1].get('done') == 3, json.dumps(plans[-1])[:110] if plans else '')
+check('P2: план персистится в .sint/plan/current.brev', os.path.isfile(os.path.join(WSC, '.sint', 'plan', 'current.brev')), WSC)
+fin = [e for e in ev if e.get('t') == 'assistant_final']
+check('P2b: задача завершена по плану', bool(fin) and 'план' in json.dumps(fin, ensure_ascii=False), json.dumps(fin)[:80])
+
+ev = stream_chat(dbase, {'task': 'узнай содержимое note.txt через субагента'})
+starts = [e for e in ev if e.get('t') == 'subagent_start']
+dones = [e for e in ev if e.get('t') == 'subagent_done']
+check('P3: субагент стартовал (бюджет 8)', len(starts) == 1 and starts[0].get('budget') == 8, json.dumps(starts, ensure_ascii=False)[:90])
+check('P3b: субагент завершил за 2 хода', len(dones) == 1 and dones[0].get('done') is True and dones[0].get('turns') == 2 and dones[0].get('tokens', 0) > 0, json.dumps(dones)[:110])
+sess = sorted(glob.glob(os.path.join(WSD, '.sint', 'sessions', '*.jsonl')))
+denied = any('вложенные субагенты запрещены' in open(x, encoding='utf-8').read() for x in sess)
+check('P4: потомку отказано во вложенном task (depth-гвард)', denied and len(sess) >= 2, f'{len(sess)} сессий')
+fin = [e for e in ev if e.get('t') == 'assistant_final']
+check('P4b: родитель получил итог потомка', bool(fin) and 'субагент' in json.dumps(fin, ensure_ascii=False), json.dumps(fin)[:90])
+
 # ━━ skills/get (новое в 1.5.9) ━━
 st, b = req(ba, 'GET', '/api/v1/skills')
 names = [s['name'] for s in json.loads(b).get('skills', [])]
@@ -218,9 +249,9 @@ for p in (pa, pb):
 
 # ━━ отчёт ━━
 os.makedirs('/home/z/my-project/download', exist_ok=True)
-rep = '/home/z/my-project/download/e2e_report_v159.md'
+rep = '/home/z/my-project/download/e2e_report_v190.md'
 with open(rep, 'w', encoding='utf-8') as f:
-    f.write('# E2E-отчёт SINT-OS v1.5.9\n\n')
+    f.write('# E2E-отчёт SINT-OS v1.9.0\n\n')
     for m, name, info in R:
         f.write(f'- {m} **{name}** `{info}`\n')
     f.write(f'\n**Итог: {len([x for x in R if x[0].startswith("✅")])} PASS / {len(FAILED)} FAIL**\n')

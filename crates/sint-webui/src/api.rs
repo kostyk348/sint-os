@@ -861,6 +861,23 @@ pub fn handle<W: std::io::Write>(
                     } => {
                         json!({"t": "memory", "count": count, "injected_tokens": injected_tokens})
                     }
+                    AgentEvent::Plan { steps } => {
+                        let done = steps.iter().filter(|s| s.status == "done").count();
+                        json!({
+                            "t": "plan",
+                            "steps": steps.iter().map(|s| json!({
+                                "title": s.title, "status": s.status,
+                            })).collect::<Vec<_>>(),
+                            "done": done,
+                            "total": steps.len(),
+                        })
+                    }
+                    AgentEvent::SubagentStart { prompt, budget } => {
+                        json!({"t": "subagent_start", "prompt": prompt, "budget": budget})
+                    }
+                    AgentEvent::SubagentDone { done, turns, tokens } => {
+                        json!({"t": "subagent_done", "done": done, "turns": turns, "tokens": tokens})
+                    }
                     AgentEvent::ApprovalRequested { name, arguments } => {
                         json!({"t": "approval", "name": name, "arguments": arguments})
                     }

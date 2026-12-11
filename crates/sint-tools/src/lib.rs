@@ -13,11 +13,16 @@
 pub mod done;
 pub mod fs_tools;
 pub mod oracle;
+pub mod plan;
 pub mod search;
 
 pub use done::DoneTool;
 pub use fs_tools::{BashTool, EditFileTool, ListDirTool, ReadFileTool, WriteFileTool};
 pub use oracle::{run_contract_oracle, OracleTool};
+pub use plan::{
+    done_count, load_plan, plan_path, progress, save_plan, steps_from_json, PlanStep, PlanTool,
+    PLAN_STATUSES,
+};
 pub use search::{GlobTool, GrepTool};
 
 use std::path::{Component, Path, PathBuf};
