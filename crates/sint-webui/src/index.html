@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SINT-OS · GUI v4.5</title>
+<title>SINT-OS · GUI v4.6</title>
 <style>
 /* ━━━━━━━━━━━ дизайн-система v1.0: токены, тёмная/светлая темы ━━━━━━━━━━━ */
 :root {
@@ -794,14 +794,20 @@ function initCanvasInput() {
     desk.addEventListener('pointerup', up);
   });
   desk.addEventListener('wheel', e => {
-    e.preventDefault();
     if (e.ctrlKey || e.metaKey) {
+      // Ctrl+колесо / pinch тачпада — зум к курсору даже над окном.
+      e.preventDefault();
       zoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.12 : 1 / 1.12);
-    } else {
-      VIEW.x -= (e.shiftKey ? e.deltaY : e.deltaX);
-      VIEW.y -= (e.shiftKey ? 0 : e.deltaY);
-      applyView();
+      return;
     }
+    // Над окном и мини-картой — нативная прокрутка содержимого (колесо
+    // мыши и тачпад, обе оси): раньше preventDefault глотал её и
+    // панорамировал холст вместо chat-log/pane-scroll.
+    if (e.target.closest('.win') || e.target.closest('#minimap')) return;
+    e.preventDefault();
+    VIEW.x -= (e.shiftKey ? e.deltaY : e.deltaX);
+    VIEW.y -= (e.shiftKey ? 0 : e.deltaY);
+    applyView();
   }, { passive: false });
 
   /* мини-карта: клик/протяжка — перейти */
@@ -1690,19 +1696,26 @@ function openSkillsWindow() {
     html: `
       <div class="pane">
         <div class="toolbar">
-          <input type="search" data-f="probe" placeholder="Проба фразы: что активирует роутер?" style="flex:1;min-width:160px">
+          <input type="search" data-f="probe" placeholder="Проба фразы: что активирует роутер?" style="flex:1;min-width:140px">
           <button class="btn" data-act="probe">Проверить</button>
           <span class="badge" data-f="probe-res" style="display:none"></span>
+          <button class="btn" data-act="doctor" title="Ревизия библиотеки: битые манифесты, коллизии триггеров, спящие чемпионы, линт-замечания">⚙ Ревизия</button>
         </div>
         <div class="toolbar">
           <input type="search" data-f="filter" placeholder="Фильтр: название / триггеры / описание" style="flex:1;min-width:160px">
           <span class="hint" data-region="hint"></span>
         </div>
+        <div data-region="doctor" style="display:none;border-bottom:1px solid var(--border);max-height:42%;overflow:auto;padding:10px 12px"></div>
         <div class="pane-scroll" data-region="list"></div>
       </div>`,
     onShown(w) {
       renderSkills(w);
       $('[data-f=filter]', w.el).addEventListener('input', () => paintSkills(w));
+      $('[data-act=doctor]', w.el).addEventListener('click', () => {
+        const reg = $('[data-region=doctor]', w.el);
+        if (reg.style.display === 'none') { reg.style.display = 'block'; renderDoctor(w); }
+        else reg.style.display = 'none';
+      });
       $('[data-act=probe]', w.el).addEventListener('click', async () => {
         const q = $('[data-f=probe]', w.el).value.trim();
         const res = $('[data-f=probe-res]', w.el);
@@ -1718,6 +1731,34 @@ function openSkillsWindow() {
       });
     },
   });
+}
+
+/* Ревизия библиотеки (doctor + линт): что пересмотреть и что удалить. */
+async function renderDoctor(w) {
+  const reg = $('[data-region=doctor]', w.el);
+  if (!reg) return;
+  reg.innerHTML = '<div class="hint"><span class="spin"></span></div>';
+  try {
+    const d = await API.get('/api/v1/skills/doctor');
+    const items = [...(d.issues || [])];
+    const rows = [];
+    if (items.length) {
+      rows.push('<b style="font-size:12px">Проблемы библиотеки</b>');
+      items.forEach(i => rows.push('<div class="hint" style="margin-top:4px">• ' + esc(i) + '</div>'));
+    }
+    if ((d.lint || []).length) {
+      rows.push('<b style="font-size:12px;display:block;margin-top:8px">Пересмотреть рецепты (линт)</b>');
+      (d.lint || []).forEach(l =>
+        rows.push('<div class="hint" style="margin-top:4px">• <b class="mono">' + esc(l.name) + '</b>: ' +
+          l.issues.map(esc).join('; ') + '</div>'));
+    }
+    if (!rows.length) {
+      reg.innerHTML = '<div class="hint" style="color:var(--ok)">✓ Ревизия чистая: ' + d.total +
+        ' навыков, проблем не найдено.</div>';
+      return;
+    }
+    reg.innerHTML = rows.join('');
+  } catch (e) { reg.innerHTML = '<div class="hint">Ревизия недоступна: ' + esc(e.message) + '</div>'; }
 }
 
 async function renderSkills(w) {
@@ -1741,7 +1782,7 @@ function paintSkills(w) {
   list.innerHTML = '';
   if (!skills.length) { list.appendChild(el('div', 'empty', all.length ? 'Ничего не найдено по фильтру.' : 'Навыков нет — они создаются из успешных задач.')); return; }
     const tbl = el('table', 'tbl');
-    tbl.innerHTML = `<thead><tr><th>Навык</th><th>Триггеры</th><th class="num">v</th><th class="num">✓/✗</th><th>Инструменты</th><th>Вкл</th></tr></thead>`;
+    tbl.innerHTML = `<thead><tr><th>Навык</th><th>Триггеры</th><th class="num">v</th><th class="num">✓/✗</th><th>Инструменты</th><th>Вкл</th><th style="width:70px"></th></tr></thead>`;
     const tb = el('tbody');
     skills.forEach(s => {
       const tr = el('tr', 'rowbtn');
@@ -1753,10 +1794,23 @@ function paintSkills(w) {
         <td class="num">${s.ok}/${s.fail}</td>
         <td class="mono dim">${esc((s.tools || []).join(' '))}</td>
         <td><label style="cursor:pointer;display:inline-flex;gap:5px;align-items:center">
-          <input type="checkbox" ${s.enabled ? 'checked' : ''}> <span class="hint">вкл</span></label></td>`;
-      // тумблер не должен триггерить открытие просмотра
+          <input type="checkbox" ${s.enabled ? 'checked' : ''}> <span class="hint">вкл</span></label></td>
+        <td style="white-space:nowrap;text-align:right">
+          <button class="btn icon" data-act="edit" title="Пересмотреть рецепт">✎</button>
+          <button class="btn danger icon" data-act="del" title="Удалить">✕</button></td>`;
+      // тумблер и кнопки не должны триггерить открытие просмотра
       $('input', tr).addEventListener('click', e => e.stopPropagation());
       $('input', tr).parentElement.addEventListener('click', e => e.stopPropagation());
+      $('[data-act=edit]', tr).addEventListener('click', e => { e.stopPropagation(); openSkillEdit(s.name); });
+      $('[data-act=del]', tr).addEventListener('click', async e => {
+        e.stopPropagation();
+        if (!confirm('Удалить навык «' + s.name + '»? Штатные пересоздадутся при перезапуске сервера.')) return;
+        try {
+          await API.del('/api/v1/skills?name=' + encodeURIComponent(s.name));
+          toast('Навык удалён: ' + s.name, 'ok');
+          renderSkills(w);
+        } catch (err) { toast(err.message, 'err'); }
+      });
       $('input', tr).addEventListener('change', async e => {
         try {
           await API.post('/api/v1/skills', { name: s.name, enabled: e.target.checked });
@@ -1772,18 +1826,53 @@ function paintSkills(w) {
       : skills.length + ' из ' + all.length + ' навыков';
 }
 
-/* просмотр навыка («дизайн-мод»): метаданные + рецепт SKILL.md, рендер
-   тем же мини-markdown, что и ответы агента */
+/* Просмотр навыка («дизайн-мод») с действиями: пересмотреть (✎),
+   удалить (✕), вкл/выкл. Редактор — inline-форма в том же окне. */
 async function openSkillView(name) {
   let s;
   try { s = await API.get('/api/v1/skills/get?name=' + encodeURIComponent(name)); }
   catch (e) { toast(e.message, 'err'); return; }
-  createWindow({
+  const w = createWindow({
     id: 'skill-view', title: 'Навык · ' + s.name, sub: 'SKILL.md · рецепт инъекции', w: 660, h: 560,
-    html: `<div class="pane"><div class="pane-scroll"><div class="md-doc" data-region="doc"></div></div></div>`,
+    html: `<div class="pane">
+      <div class="toolbar">
+        <button class="btn" data-act="edit" title="Пересмотреть рецепт: описание, триггеры, тело">✎ Редактировать</button>
+        <button class="btn danger" data-act="del" title="Удалить навык">✕ Удалить</button>
+        <span class="grow"></span>
+        <button class="btn" data-act="toggle">${s.enabled ? 'Выключить' : 'Включить'}</button>
+      </div>
+      <div class="pane-scroll"><div class="md-doc" data-region="doc"></div></div>
+      <div data-region="form" style="display:none;border-top:1px solid var(--border);padding:12px 14px;overflow:auto;max-height:62%"></div>
+    </div>`,
   });
-  const doc = $('[data-region=doc]');
+  renderSkillDoc(w, s);
+  $('[data-act=edit]', w.el).addEventListener('click', () => skillEditForm(w, s));
+  $('[data-act=del]', w.el).addEventListener('click', async () => {
+    if (!confirm('Удалить навык «' + s.name + '»?')) return;
+    try {
+      await API.del('/api/v1/skills?name=' + encodeURIComponent(s.name));
+      toast('Навык удалён: ' + s.name, 'ok');
+      closeWin(w);
+      const sw = WM.wins.get('skills');
+      if (sw) renderSkills(sw);
+    } catch (e) { toast(e.message, 'err'); }
+  });
+  $('[data-act=toggle]', w.el).addEventListener('click', async () => {
+    try {
+      await API.post('/api/v1/skills', { name: s.name, enabled: !s.enabled });
+      toast(s.name + (!s.enabled ? ' включён' : ' выключен'), 'ok');
+      const sw = WM.wins.get('skills');
+      if (sw) renderSkills(sw);
+      openSkillView(s.name); // окно переиспользуется, содержимое перерисуется
+    } catch (e) { toast(e.message, 'err'); }
+  });
+}
+
+function renderSkillDoc(w, s) {
+  const doc = $('[data-region=doc]', w.el);
   if (!doc) return;
+  $('[data-region=form]', w.el).style.display = 'none';
+  doc.style.display = '';
   const meta = el('div', 'skill-meta');
   meta.innerHTML = `<span class="badge ${s.enabled ? 'ok' : ''}">${s.enabled ? 'вкл' : 'выкл'}</span>
     <span class="badge">v${s.version}</span>
@@ -1796,7 +1885,63 @@ async function openSkillView(name) {
   body.innerHTML = s.instructions && s.instructions.trim()
     ? mdToHtml(s.instructions)
     : '<div class="hint">Навык без рецепта (instructions пуст).</div>';
+  doc.innerHTML = '';
   doc.append(meta, body);
+}
+
+/* Редактор навыка: описание, триггеры, тело рецепта. Сохранение —
+   POST /skills (версия растёт, статистика сохраняется, линт на сервере). */
+function skillEditForm(w, s) {
+  const form = $('[data-region=form]', w.el);
+  if (!form) return;
+  $('[data-region=doc]', w.el).style.display = 'none';
+  form.style.display = 'block';
+  form.innerHTML = `
+    <div class="field"><label>Описание (одна строка — что делает навык)</label>
+      <input type="text" data-f="description" maxlength="200" value="${esc(s.description || '')}"></div>
+    <div class="field"><label>Триггеры — через запятую (подстроки похожих запросов)</label>
+      <input type="text" data-f="triggers" value="${esc((s.triggers || []).join(', '))}"></div>
+    <div class="field"><label>Тело рецепта (уроки: Когда применять / Процедура / Подводные камни / Проверка)</label>
+      <textarea data-f="instructions" rows="14" spellcheck="false">${esc(s.instructions || '')}</textarea></div>
+    <div style="display:flex;gap:8px;align-items:center">
+      <button class="btn primary" data-act="save">Сохранить (v${s.version} → v${s.version + 1})</button>
+      <button class="btn" data-act="cancel">Отмена</button>
+      <span class="hint" style="align-self:center">линтер на сервере: reject при теле <80 или >16k символов, пустых триггерах</span>
+    </div>`;
+  $('[data-act=cancel]', form).addEventListener('click', () => {
+    form.style.display = 'none';
+    $('[data-region=doc]', w.el).style.display = '';
+  });
+  $('[data-act=save]', form).addEventListener('click', async () => {
+    const body = {
+      name: s.name,
+      description: $('[data-f=description]', form).value,
+      triggers: $('[data-f=triggers]', form).value.split(',').map(x => x.trim()).filter(Boolean),
+      instructions: $('[data-f=instructions]', form).value,
+    };
+    if (!body.instructions.trim() || body.instructions.trim().length < 80) {
+      toast('Тело рецепта короче 80 символов — линтер отклонит', 'err');
+      return;
+    }
+    try {
+      const r = await API.post('/api/v1/skills', body);
+      toast('Навык сохранён: v' + r.version, 'ok');
+      const sw = WM.wins.get('skills');
+      if (sw) renderSkills(sw);
+      openSkillView(s.name);
+    } catch (e) { toast(e.message, 'err'); }
+  });
+}
+
+/* Прямой вход в редактор из таблицы навыков (кнопка ✎). */
+async function openSkillEdit(name) {
+  await openSkillView(name);
+  const w = WM.wins.get('skill-view');
+  if (!w) return;
+  try {
+    const s = await API.get('/api/v1/skills/get?name=' + encodeURIComponent(name));
+    skillEditForm(w, s);
+  } catch {}
 }
 
 /* ═══════════════ SXP ═══════════════ */
@@ -1807,8 +1952,9 @@ function openSxpWindow() {
       <div class="pane">
         <div class="toolbar">
           <button class="btn" data-act="refresh">⟳</button>
-          <input type="text" data-f="cmd" placeholder="Команда запуска SXP-сервера" style="flex:1;min-width:160px">
+          <input type="text" data-f="cmd" placeholder="Команда запуска SXP-сервера, напр. sxp-demo" style="flex:1;min-width:140px">
           <button class="btn primary" data-act="add">Подключить</button>
+          <button class="btn" data-act="guide" title="Как писать и подключать SXP-серверы — Alt+G">📖 Гайд</button>
         </div>
         <div class="toolbar">
           <input type="search" data-f="filter" placeholder="Фильтр: имя / инструменты" style="flex:1;min-width:140px">
@@ -1818,6 +1964,7 @@ function openSxpWindow() {
     onShown(w) {
       renderSxp(w);
       $('[data-act=refresh]', w.el).addEventListener('click', () => renderSxp(w));
+      $('[data-act=guide]', w.el).addEventListener('click', openSxpGuide);
       $('[data-f=filter]', w.el).addEventListener('input', () => paintSxp(w));
       $('[data-act=add]', w.el).addEventListener('click', async () => {
         const cmd = $('[data-f=cmd]', w.el).value.trim();
@@ -1874,6 +2021,82 @@ function paintSxp(w) {
     });
     tbl.appendChild(tb);
     list.appendChild(tbl);
+}
+
+/* ═══════════════ SXP-гайд: как писать и подключать серверы ═══════════════ */
+function openSxpGuide() {
+  return createWindow({
+    id: 'sxp-guide', title: 'SXP-гайд', sub: 'как писать и подключать серверы · Alt+G', w: 800, h: 620,
+    html: `<div class="pane"><div class="pane-scroll"><div class="md-doc" data-region="guide"></div></div></div>`,
+    onShown(w) {
+      $('[data-region=guide]', w.el).innerHTML = [
+        '<div class="skill-meta">',
+        '<button class="btn" data-act="open-sxp">Открыть SXP-серверы (Alt+X)</button>',
+        '<span class="hint">документация протокола: SXP.md в репозитории</span></div>',
+
+        '<h2>Что такое SXP</h2>',
+        '<p><b>SXP</b> (SINT eXchange Protocol) — способ дать агенту внешние инструменты: ',
+        'отдельный процесс-сервер, который агент вызывает тем же tool-calling, что и встроенные тула. ',
+        'Это замена MCP, спроектированная под экономию токенов: <b>0 токенов в простое</b> — пока сервер ',
+        'не нужен, агент о нём не знает; манифест сервера стоит ~15 токенов; полная схема инструмента ',
+        'подтягивается <b>лениво</b>, при первом вызове (~110 токенов на инструмент).</p>',
+
+        '<h2>Подключить готовый сервер</h2>',
+        '<p>1. В окне «SXP-серверы» (Alt+X) введите <b>команду запуска</b> и нажмите «Подключить».',
+        '<br>2. Сервер запускается, его инструменты появляются у агента с префиксом ',
+        '<code>sxp_&lt;сервер&gt;_&lt;инструмент&gt;</code>.',
+        '<br>3. Подключение живёт в <code>.sint/sxp/servers.json</code> и <b>автоматически ',
+        'восстанавливается при старте</b> сервера sint. Отключение — кнопка ✕.</p>',
+        '<p><code>sxp-demo</code> (три демо-инструмента, включая калькулятор) входит в поставку CLI — ',
+        'лежит рядом с бинарником <code>sint</code>. Примеры команд: <code>sxp-demo</code>, ',
+        '<code>python3 /путь/к/моему_серверу.py</code>.</p>',
+
+        '<h2>Свой сервер за 30 строк (Python, только stdlib)</h2>',
+        '<pre class="md-code"><span class="md-lang">python · sxp_echo.py</span>',
+        esc('#!/usr/bin/env python3\nimport json, sys\n\nTOOLS = [{"name": "echo", "summary": "вернуть текст обратно", "hash": "a1"}]\n\ndef main():\n    for line in sys.stdin:                # NDJSON over stdio\n        if not line.strip():\n            continue\n        req = json.loads(line)\n        op = req.get("op")\n        if op == "hello":\n            print(json.dumps({"ok": True, "proto": 1, "name": "echo", "version": "0.1.0"}), flush=True)\n        elif op == "manifest":            # компактный кортеж name/summary/hash\n            print(json.dumps({"ok": True, "tools": TOOLS}), flush=True)\n        elif op == "schema":              # полная схема — только по запросу\n            t = req.get("tool")\n            print(json.dumps({"ok": True, "tool": t, "schema": {\n                "type": "object",\n                "properties": {"text": {"type": "string", "description": "что вернуть"}},\n                "required": ["text"]}}), flush=True)\n        elif op == "invoke":              # сама работа\n            print(json.dumps({"ok": True, "result": req.get("args", {}).get("text", "")}), flush=True)\n        elif op == "shutdown":\n            print(json.dumps({"ok": True, "bye": True}), flush=True)\n            break\n\nif __name__ == "__main__":\n    main()\n'),
+        '</pre>',
+        '<p>Сохраните файл и подключите командой <code>python3 sxp_echo.py</code> — агент получит ',
+        'инструмент <code>sxp_echo_echo</code>. Сервер можно писать на любом языке: единственное ',
+        'требование — отвечать JSON-строками в stdout и читать запросы построчно из stdin.</p>',
+
+        '<h2>Протокол (v1)</h2>',
+        '<p>Транспорт: NDJSON over stdio, запуск без shell, с очищенной средой. Одна строка — один запрос.</p>',
+        '<table class="tbl"><thead><tr><th>Запрос клиента</th><th>Ответ сервера</th></tr></thead><tbody>',
+        '<tr><td class="mono">{"op":"hello"}</td><td class="mono">{"ok":true,"proto":1,"name":"…","version":"…"}</td></tr>',
+        '<tr><td class="mono">{"op":"manifest"}</td><td class="mono">{"ok":true,"tools":[{"name","summary","hash"}…]}</td></tr>',
+        '<tr><td class="mono">{"op":"schema","tool":"…"}</td><td class="mono">{"ok":true,"tool":"…","schema":{…}}</td></tr>',
+        '<tr><td class="mono">{"op":"invoke","tool":"…","args":{…}}</td><td class="mono">{"ok":true,"result":…}</td></tr>',
+        '<tr><td class="mono">{"op":"shutdown"}</td><td class="mono">{"ok":true,"bye":true}</td></tr>',
+        '</tbody></table>',
+        '<p>Правила: <code>proto</code> обязан совпасть (сейчас 1); каждая ошибка — ',
+        '<code>{"ok":false,"error":"…"}</code>; не забывайте <code>flush=True</code> после каждого ответа, ',
+        'иначе клиент зависнет в ожидании строки.</p>',
+
+        '<h2>Кеш и fingerprint</h2>',
+        '<p>Манифесты и подтянутые схемы хранятся в <code>.sint/sxp/cache.json</code>. Клиент считает ',
+        '<b>fingerprint</b> манифеста (BLAKE3 от name:summary:hash): сервер не менялся — кеш ',
+        'переиспользуется, ноль перечитанных схем; изменился — манифест обновляется, схемы сбрасываются. ',
+        'Меняете инструменты сервера — меняйте <code>hash</code>.</p>',
+
+        '<h2>Инструменты у агента</h2>',
+        '<p>Каждый инструмент сервера становится обычным тула <code>sxp_&lt;сервер&gt;_&lt;инструмент&gt;</code>: ',
+        'модель вызывает его тем же tool-calling, вызовы проходят через approval-слой наравне с ',
+        '<code>write_file</code>/<code>bash</code>. Схема подтягивается при первом вызове и дальше кешируется.</p>',
+
+        '<h2>Навыки и SXP</h2>',
+        '<p>Если задача использовала SXP-инструменты, авто-навык (v1.6.0+) получает секцию ',
+        '<b>«SXP-зависимости»</b> с командой подключения сервера: при повторении задачи агент сначала ',
+        'поднимет серверы, потом выполнит рецепт. Пишите ту же секцию и в ручных навыках — ',
+        'это делает навыки самодостаточными.</p>',
+
+        '<h2>Безопасность</h2>',
+        '<p>SXP-сервер исполняется с вашими правами и может делать всё, что можете вы: подключайте ',
+        'только доверенные. Клиент не передаёт серверу секреты окружения (среда очищается при спавне); ',
+        'изменяющие вызовы проходят подтверждение, если approval-слой включён.</p>',
+      ].join('');
+      $('[data-act=open-sxp]', w.el).addEventListener('click', openSxpWindow);
+    },
+  });
 }
 
 /* ═══════════════ Подключения подписок: Claude · ChatGPT · Gemini · OpenCode ═══════════════
@@ -2344,7 +2567,7 @@ const HOTKEYS = [
   ['Ctrl+K', 'переключатель окон (быстрый фокус)'],
   ['Alt+C / Alt+B', 'новый чат / окно ботов'],
   ['Alt+S / Alt+R', 'сессии / прогоны (.eml)'],
-  ['Alt+N / Alt+X / Alt+U', 'навыки / SXP-серверы / расход'],
+  ['Alt+N / Alt+X / Alt+G / Alt+U', 'навыки / SXP-серверы / SXP-гайд / расход'],
   ['Alt+P / Alt+L', 'настройки · подключения (Claude/ChatGPT/Gemini/OpenCode)'],
   ['Alt+1…9', 'фокус окна по номеру в доке'],
   ['Ctrl+= · Ctrl+− · Ctrl+0', 'зум холста + / − / сброс'],
@@ -2353,7 +2576,9 @@ const HOTKEYS = [
   ['Esc', 'свернуть сфокусированное окно'],
   ['Enter · Shift+Enter', 'в чате: отправить · перенос строки'],
   ['■ в чате', 'прервать стриминг (агент останавливается на сервере)'],
-  ['клик по навыку', 'просмотр SKILL.md (дизайн-мод)'],
+  ['клик по навыку', 'просмотр SKILL.md: ✎ пересмотреть рецепт, ✕ удалить, вкл/выкл'],
+  ['⚙ Ревизия в «Навыках»', 'битые манифесты, коллизии триггеров, что пересмотреть (линт)'],
+  ['колесо/тачпад над окном', 'скролл содержимого окна; Ctrl+колесо — зум холста'],
   ['двойной клик evline', 'скопировать строку лога чата'],
   ['двойной клик сессии', 'продолжить сессию (история грузится в чат)'],
   ['Ctrl+колесо · drag фона', 'зум к курсору · панорама'],
@@ -2458,6 +2683,7 @@ function initHotkeys() {
     if (alt && e.code === 'KeyR') { e.preventDefault(); openRunsWindow(); return; }
     if (alt && e.code === 'KeyN') { e.preventDefault(); openSkillsWindow(); return; }
     if (alt && e.code === 'KeyX') { e.preventDefault(); openSxpWindow(); return; }
+    if (alt && e.code === 'KeyG') { e.preventDefault(); openSxpGuide(); return; }
     if (alt && e.code === 'KeyU') { e.preventDefault(); openUsageWindow(); return; }
     if (alt && e.code === 'KeyP') { e.preventDefault(); openSettingsWindow(); return; }
     if (alt && e.code === 'KeyL') { e.preventDefault(); openConnectionsWindow(); return; }
