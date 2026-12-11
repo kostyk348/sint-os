@@ -827,6 +827,15 @@ fn print_event(e: &sint_agent::AgentEvent) {
             let _ = out.write_all(text.as_bytes());
             let _ = out.flush();
         }
+        sint_agent::AgentEvent::MemoryInjected {
+            count,
+            injected_tokens,
+        } => {
+            println!(
+                "\x1b[36m[память]\x1b[0m припомнено записей: {} ({} токенов)",
+                count, injected_tokens
+            );
+        }
         sint_agent::AgentEvent::SkillMatched {
             name,
             injected_tokens,
@@ -1841,6 +1850,9 @@ fn cmd_rpc(provider: Option<String>, mock: bool, workspace: &PathBuf) -> i32 {
                         }
                         sint_agent::AgentEvent::ToolResult { name, ok, output } => {
                             serde_json::json!({"t":"tool_result","name":name,"ok":ok,"output":output})
+                        }
+                        sint_agent::AgentEvent::MemoryInjected { count, injected_tokens } => {
+                            serde_json::json!({"t":"memory","count":count,"injected_tokens":injected_tokens})
                         }
                         sint_agent::AgentEvent::SkillMatched { name, injected_tokens } => {
                             serde_json::json!({"t":"skill","name":name,"injected_tokens":injected_tokens})

@@ -17,6 +17,10 @@ use serde_json::{json, Value};
 use crate::bots::{self, Bot};
 use sint_agent::{Agent, AgentConfig, AgentEvent, ProviderFactory};
 use sint_llm::{KeyStore, Provider};
+use sint_memory::{
+    load_dir as memory_load, remove as memory_remove, save as memory_save, search as memory_search,
+    Memory as MemoryEntry, KINDS as MEMORY_KINDS,
+};
 use sint_skills::{
     doctor as skills_doctor, lint_skill as skills_lint, load_dir as skills_load,
     remove as skills_remove, sanitize_name as skills_sanitize, save as skills_save,
@@ -851,6 +855,12 @@ pub fn handle<W: std::io::Write>(
                     } => {
                         json!({"t": "skill", "name": name, "injected_tokens": injected_tokens})
                     }
+                    AgentEvent::MemoryInjected {
+                        count,
+                        injected_tokens,
+                    } => {
+                        json!({"t": "memory", "count": count, "injected_tokens": injected_tokens})
+                    }
                     AgentEvent::ApprovalRequested { name, arguments } => {
                         json!({"t": "approval", "name": name, "arguments": arguments})
                     }
@@ -1053,6 +1063,96 @@ pub fn handle<W: std::io::Write>(
                 }))),
                 None => Some(err(404, "навык не найден")),
             }
+        }
+
+        // ━━ память (ТЗ-2.0 §P1) ━━
+        ("GET", "/memory") => {
+            let dir = memory_dir(ctx);
+            sint_memory::ensure_dir(&dir);
+            let (mems, issues) = memory_load(&dir);
+            Some(ok(json!({
+                "memories": mems.iter().map(|m| json!({
+                    "id": m.id, "title": m.title, "kind": m.kind,
+                    "tags": m.tags, "body": m.body,
+                    "created": m.created, "updated": m.updated, "hits": m.hits,
+                })).collect::<Vec<_>>(),
+                "kinds": MEMORY_KINDS.to_vec(),
+                "issues": issues,
+            })))
+        }
+        ("POST", "/memory") => {
+            let dir = memory_dir(ctx);
+            let title = body["title"].as_str().unwrap_or_default().trim();
+            let mbody = body["body"].as_str().unwrap_or_default().trim();
+            if title.is_empty() || mbody.is_empty() {
+                return Some(err(400, "нужны title и body"));
+            }
+            let kind = body["kind"].as_str().unwrap_or("fact").to_string();
+            let tags: Vec<String> = body["tags"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str())
+                        .map(|x| x.trim().to_string())
+                        .filter(|x| !x.is_empty())
+                        .take(8)
+                        .collect()
+                })
+                .unwrap_or_default();
+            // Обновление по id; без id — дедуп по названию (как memory_save).
+            let mut entry: Option<MemoryEntry> = None;
+            if let Some(id) = body["id"].as_str() {
+                let (mems, _) = memory_load(&dir);
+                entry = mems.into_iter().find(|m| m.id == id);
+                if entry.is_none() {
+                    return Some(err(404, "запись не найдена"));
+                }
+            } else {
+                // Без id — дедуп по названию: обновляем существующую запись.
+                let (mems, _) = memory_load(&dir);
+                entry = mems
+                    .into_iter()
+                    .find(|m| m.title.eq_ignore_ascii_case(title));
+            }
+            let mut m =
+                entry.unwrap_or_else(|| MemoryEntry::new(title, &kind, tags.clone(), mbody));
+            if !m.id.is_empty() {
+                m.title = title.to_string();
+            }
+            m.kind = kind;
+            m.tags = tags;
+            m.body = mbody.to_string();
+            if body["id"].as_str().is_some() {
+                m.updated = sint_memory::now_ts();
+            }
+            match memory_save(&dir, &m) {
+                Ok(_) => Some(ok(json!({"ok": true, "id": m.id, "title": m.title}))),
+                Err(e) => Some(err(400, &e)),
+            }
+        }
+        ("DELETE", "/memory") => {
+            let dir = memory_dir(ctx);
+            let id = query_param("id").unwrap_or_default();
+            if id.is_empty() || id.contains('/') || id.contains("..") {
+                return Some(err(400, "нужен id записи"));
+            }
+            if memory_remove(&dir, &id) {
+                Some(ok(json!({"ok": true, "forgotten": id})))
+            } else {
+                Some(err(404, "запись не найдена"))
+            }
+        }
+        // Проба: что вспомнится на фразу (top-K со скорами).
+        ("GET", "/memory/probe") => {
+            let dir = memory_dir(ctx);
+            let prompt = query_param("prompt").unwrap_or_default();
+            let hits = memory_search(&dir, &prompt, sint_memory::MAX_INJECT);
+            Some(ok(json!({
+                "hits": hits.iter().map(|(m, s)| json!({
+                    "id": m.id, "title": m.title, "kind": m.kind,
+                    "score": (s * 10.0).round() / 10.0,
+                })).collect::<Vec<_>>(),
+            })))
         }
 
         // ━━ SXP ━━
@@ -1297,6 +1397,13 @@ fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+fn memory_dir(ctx: &ServeCtx) -> PathBuf {
+    ctx.workspace
+        .as_ref()
+        .map(|w| w.join(".sint").join("memory"))
+        .unwrap_or_else(|| PathBuf::from(".sint/memory"))
 }
 
 fn skills_dir(ctx: &ServeCtx) -> PathBuf {

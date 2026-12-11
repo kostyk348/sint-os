@@ -71,7 +71,7 @@ WSA = BASE + '/a'
 pa = start(WSA, '127.0.0.1:8938', 'mock://demo')
 ba = 'http://127.0.0.1:8938'
 sa = wait_up(ba)
-check('S1: serve поднялся, версия 1.5.9', sa is not None and '1.5.9' in sa, sa)
+check('S1: serve поднялся, версия 1.8.0', sa is not None and '1.8.0' in sa, sa)
 
 # ━━ сервер B: без провайдера (гейт чата) ━━
 WSB = BASE + '/b'
@@ -84,7 +84,53 @@ check('S2: второй сервер поднялся', sb is not None, sb)
 st, b = req(ba, 'GET', '/')
 check('S3: GET / — GUI html', st == 200 and '<html' in b.lower(), b[:60])
 st, b = req(ba, 'GET', '/api/v1/skills')
-check('S4: список навыков', st == 200 and b.count('"name"') >= 1, b[:120])
+check('S4: список навыков + source', st == 200 and b.count('"name"') >= 1 and '"source"' in b, b[:120])
+
+# ━━ навыки: пересмотр/удаление/doctor (v1.7.0) ━━
+sk_dir = os.path.join(WSA, '.sint', 'skills', 'e2e-tmp')
+os.makedirs(sk_dir, exist_ok=True)
+open(os.path.join(sk_dir, 'skill.brev'), 'w', encoding='utf-8').write(
+    '(skill (name "e2e-tmp") (desc "временный") (trigger "эхе-теге") (tools) '
+    '(instructions "Когда применять: тест E2E.\\nПроцедура:\\n1. шаг первый тестовый.\\n2. шаг второй тестовый.\\nПроверка: ок.") '
+    '(source "авто") (version 1) (enabled true) (stats (uses 0) (ok 0) (fail 0) (tokens 0)))\n')
+st, b = req(ba, 'POST', '/api/v1/skills', {
+    'name': 'e2e-tmp',
+    'description': 'обновлено из E2E',
+    'triggers': ['эхе-теге', 'тест-триггер'],
+    'instructions': 'Когда применять: тест E2E.\nПроцедура:\n1. обновлённый шаг.\n2. ещё шаг для длины.\nПроверка: version bumped.'})
+check('S4b: обновление навыка (version+1)', st == 200 and '"version":2' in b, b[:120])
+st, b = req(ba, 'GET', '/api/v1/skills/doctor')
+check('S4c: doctor (issues+lint)', st == 200 and '"issues"' in b and '"lint"' in b, b[:120])
+st, b = req(ba, 'DELETE', '/api/v1/skills?name=e2e-tmp')
+check('S4d: удаление навыка', st == 200 and '"deleted"' in b, b[:120])
+st, b = req(ba, 'GET', '/api/v1/skills/get?name=e2e-tmp')
+check('S4e: удалённый навык 404', st == 404, b[:80])
+
+# ━━ память проекта (v1.8.0) ━━
+st, b = req(ba, 'POST', '/api/v1/memory', {
+    'title': 'БД проекта', 'kind': 'decision',
+    'tags': ['бд', 'postgres', 'миграции'],
+    'body': 'Решили: основная БД — PostgreSQL 16, миграции через sqlx. Альтернативы отклонены.'})
+check('M1: сохранить запись', st == 200 and '"ok":true' in b, b[:120])
+st, b = req(ba, 'GET', '/api/v1/memory')
+check('M1b: список памяти', st == 200 and '"decision"' in b and '"kinds"' in b, b[:120])
+st, b = req(ba, 'GET', '/api/v1/memory/probe?prompt=' + urllib.request.quote('postgres и миграции: что выбрали?'))
+check('M2: проба припоминания', st == 200 and b.count('"title"') >= 1 and '"score"' in b, b[:140])
+st, b = req(ba, 'GET', '/api/v1/memory/probe?prompt=' + urllib.request.quote('рецепт борща с пампушками'))
+check('M2b: нерелевантная проба пуста', st == 200 and '"hits":[]' in b, b[:120])
+st, b = req(ba, 'POST', '/api/v1/memory', {
+    'title': 'БД проекта', 'kind': 'decision', 'tags': ['бд'],
+    'body': 'Обновили: БД остаётся PostgreSQL 16, пул соединений — 20.'})
+check('M3: дедуп по названию (обновление)', st == 200 and '"ok":true' in b, b[:120])
+st2, b2 = req(ba, 'GET', '/api/v1/memory')
+n_titles = b2.count('"title"')
+n_entries = b2.count('"kind"')
+check('M3b: запись не задублирована', st2 == 200 and n_titles == n_entries, f'{n_titles}/{n_entries}')
+mid = json.loads(b).get('id', '')
+st, b = req(ba, 'DELETE', '/api/v1/memory?id=' + urllib.request.quote(str(mid), safe=''))
+check('M4: забыть запись', st == 200 and '"forgotten"' in b, b[:100])
+st, b = req(ba, 'GET', '/api/v1/memory/probe?prompt=' + urllib.request.quote('postgres миграции'))
+check('M4b: после забывания пусто', st == 200 and '"hits":[]' in b, b[:100])
 
 # ━━ skills/get (новое в 1.5.9) ━━
 st, b = req(ba, 'GET', '/api/v1/skills')

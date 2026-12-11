@@ -23,6 +23,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sint_contracts::Contract;
 use sint_eml::{Part, SintMessage, SintState, Vault, VaultError};
 use sint_llm::{ChatRequest, LlmError, Message, Provider, StreamDelta, Usage};
+use sint_memory::{
+    inject_block as memory_inject, MemoryForgetTool, MemorySaveTool, MemorySearchTool,
+    INJECT_BUDGET as MEMORY_BUDGET, MAX_INJECT as MEMORY_MAX,
+};
 use sint_skills::{allowed_tools, system_block, Factory, Match, Router};
 use sint_sxp::Registry as SxpRegistry;
 use sint_tools::{run_contract_oracle, Tool, ToolCtx, ToolRegistry, ToolResult};
@@ -41,6 +45,8 @@ pub struct AgentConfig {
     pub eml_dir: Option<PathBuf>,
     /// Каталог навыков (None — слой навыков выключен).
     pub skills_dir: Option<PathBuf>,
+    /// Каталог долговременной памяти (None — слой памяти выключен).
+    pub memory_dir: Option<PathBuf>,
     /// Автоматически создавать навык из успешной задачи.
     pub skill_auto_create: bool,
     /// Минимум шагов в транскрипте для авто-создания (борьба с шумом).
@@ -69,6 +75,7 @@ impl AgentConfig {
             sessions_dir: workspace.join(".sint").join("sessions"),
             eml_dir: Some(workspace.join(".sint").join("eml")),
             skills_dir: Some(workspace.join(".sint").join("skills")),
+            memory_dir: Some(workspace.join(".sint").join("memory")),
             skill_auto_create: true,
             skill_min_steps: 2,
             skill_distill: true,
@@ -142,6 +149,8 @@ pub enum AgentEvent {
     },
     /// Роутер активировал навык (экономика инъекции видна явно).
     SkillMatched { name: String, injected_tokens: u64 },
+    /// Припомнены записи долговременной памяти.
+    MemoryInjected { count: u32, injected_tokens: u64 },
     /// Запрошено подтверждение (approval-слой).
     ApprovalRequested { name: String, arguments: String },
     /// Финальный текст задачи.
@@ -387,6 +396,12 @@ impl Agent {
                 dir: cfg.skills_dir.clone(),
             }));
         }
+        // Долговременная память: save/search/forget.
+        if let Some(mdir) = &cfg.memory_dir {
+            registry.register(Box::new(MemorySaveTool { dir: mdir.clone() }));
+            registry.register(Box::new(MemorySearchTool { dir: mdir.clone() }));
+            registry.register(Box::new(MemoryForgetTool { dir: mdir.clone() }));
+        }
         let agent = Agent {
             cfg,
             factory,
@@ -590,6 +605,27 @@ impl Agent {
                 "name": m.skill.name,
                 "injected_tokens": injected_tokens,
             }));
+        }
+
+        // Слой памяти: top-K релевантных записей при совпадении (ТЗ-2.0 §P1).
+        if let Some(mdir) = &self.cfg.memory_dir {
+            if let Some((block, toks, ids)) =
+                memory_inject(mdir, user_prompt, MEMORY_MAX, MEMORY_BUDGET)
+            {
+                system.push_str("\n\n");
+                system.push_str(&block);
+                injected_tokens += toks;
+                sint_memory::bump_hits(mdir, &ids);
+                sink(AgentEvent::MemoryInjected {
+                    count: ids.len() as u32,
+                    injected_tokens: toks,
+                });
+                self.save_event(&serde_json::json!({
+                    "t": "memory",
+                    "count": ids.len(),
+                    "injected_tokens": toks,
+                }));
+            }
         }
 
         self.session.messages.push(Message::user(user_prompt));

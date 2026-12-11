@@ -7,6 +7,7 @@ authors.workspace = true
 description = "SINT-OS Inspector: локальный веб-инспектор .eml-ваулта (headless-first GUI)"
 
 [dependencies]
+sint-memory = { path = "../sint-memory" }
 sint-agent.workspace = true
 sint-eml.workspace = true
 sint-llm.workspace = true
