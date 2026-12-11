@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SINT-OS · GUI v4.7</title>
+<title>SINT-OS · GUI v4.8</title>
 <style>
 /* ━━━━━━━━━━━ дизайн-система v1.0: токены, тёмная/светлая темы ━━━━━━━━━━━ */
 :root {
@@ -921,6 +921,7 @@ function openChat(opts) {
             <button type="button" class="chip-x">Найди TODO и оформи коммит</button>
           </div>
         </div></div>
+        <div data-region="plan" style="display:none;border-top:1px solid var(--border);max-height:32%;overflow:auto;background:var(--bg)"></div>
         <div class="chat-input">
           <textarea rows="2" placeholder="Задача для агента… (Enter — отправить · Shift+Enter — перенос строки)"></textarea>
           <button class="btn icon stop" data-act="stop" title="Прервать стриминг" style="display:none">■</button>
@@ -1220,6 +1221,24 @@ async function sendChat(w) {
             break;
           case 'memory':
             chatEvline(w, 'память', 'skill', 'припомнено записей: ' + ev.count + ' (' + ev.injected_tokens + ' ток.)');
+            break;
+          case 'plan': {
+            const pr = $('[data-region=plan]', w.el);
+            if (pr) {
+              pr.style.display = 'block';
+              const mark = s => s.status === 'done' ? '✓' : (s.status === 'in_progress' ? '▶' : '○');
+              pr.innerHTML = '<div class="hint" style="padding:5px 10px;border-bottom:1px solid var(--border)">План: ' + ev.done + ' из ' + ev.total + '</div>'
+                + ev.steps.map(s => '<div style="padding:2px 10px"><span class="' + (s.status === 'done' ? 'ok' : 'hint') + '" style="margin-right:6px">' + mark(s) + '</span>' + esc(s.title) + '</div>').join('');
+            }
+            break;
+          }
+          case 'subagent_start':
+            chatEvline(w, 'субагент', 'skill', 'старт (бюджет ' + ev.budget + ' ходов): ' + (ev.prompt.length > 70 ? ev.prompt.slice(0, 70) + '…' : ev.prompt));
+            break;
+          case 'subagent_done':
+            chatEvline(w, 'субагент', 'skill', ev.done
+              ? 'завершил (' + ev.turns + ' ходов, ' + ev.tokens + ' ток.)'
+              : 'бюджет исчерпан (' + ev.turns + ' ходов)');
             break;
           case 'skill':
             chatEvline(w, 'навык', 'skill', ev.name + ' активирован (инъекция ' + ev.injected_tokens + ' ток.)');

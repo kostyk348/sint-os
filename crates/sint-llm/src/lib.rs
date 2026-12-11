@@ -471,15 +471,14 @@ pub fn provider_from_spec_with_env(
         return Err(LlmError::Parse(format!("в спеке нет модели: {spec}")));
     }
     match scheme {
-        "mock" => {
-            if model == "demo" || model == "scripted" {
-                Ok(Box::new(MockProvider::script(MockProvider::demo())))
-            } else {
-                Err(LlmError::Parse(format!(
-                    "mock:// поддерживает demo, получено: {model}"
-                )))
-            }
-        }
+        "mock" => match model.as_str() {
+            "demo" | "scripted" => Ok(Box::new(MockProvider::script(MockProvider::demo()))),
+            "plan" => Ok(Box::new(MockProvider::script(MockProvider::plan_demo()))),
+            "task" => Ok(Box::new(MockProvider::script(MockProvider::task_demo()))),
+            _ => Err(LlmError::Parse(format!(
+                "mock:// поддерживает demo|plan|task, получено: {model}"
+            ))),
+        },
         "openai" => {
             let (base, env_name) = split_env_suffix(base);
             let env_name = env_name.unwrap_or_else(|| "OPENAI_API_KEY".into());

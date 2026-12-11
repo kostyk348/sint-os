@@ -614,3 +614,179 @@ fn cancel_flag_stops_between_turns() {
         "второй ход не должен был стартовать"
     );
 }
+
+// ━━━━━━━━━━ план задачи (ТЗ-2.0 §P2) ━━━━━━━━━━
+
+fn plan_script() -> Vec<MockTurn> {
+    vec![
+        MockTurn::calls(
+            "Составляю план.",
+            call(
+                "plan",
+                r#"{"steps":[
+                    {"title":"Изучить","status":"done"},
+                    {"title":"Написать","status":"in_progress"},
+                    {"title":"Проверить","status":"pending"}]}"#,
+            ),
+        ),
+        MockTurn::calls(
+            "Завершаю.",
+            call(
+                "plan",
+                r#"{"steps":[
+                    {"title":"Изучить","status":"done"},
+                    {"title":"Написать","status":"done"},
+                    {"title":"Проверить","status":"done"}]}"#,
+            ),
+        ),
+        MockTurn::calls("Готово.", call("done", r#"{"summary":"план выполнен"}"#)),
+    ]
+}
+
+#[test]
+fn plan_tool_updates_and_persists() {
+    let ws = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(
+        cfg(ws.path()),
+        factory_of(plan_script()),
+        sint_agent::standard_registry(),
+        None,
+    )
+    .unwrap();
+    let mut events = Vec::new();
+    let outcome = agent
+        .run("сделай по плану", &mut |e| events.push(e))
+        .unwrap();
+    assert!(outcome.done);
+    assert_eq!(events_of(&events, "Plan"), 2, "два обновления плана");
+    let steps = sint_tools::load_plan(ws.path()).expect("план персистится в .sint/plan/");
+    assert_eq!(steps.len(), 3);
+    assert!(steps.iter().all(|s| s.status == "done"), "финал — все done");
+    // В стриме есть финальное состояние — GUI рисует панель из событий.
+    let last = events
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            AgentEvent::Plan { steps } => Some(steps.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(sint_tools::done_count(&last), 3);
+}
+
+// ━━━━━━━━━━ субагент: события, токены, рекурсия, бюджет ━━━━━━━━━━
+
+#[test]
+fn task_subagent_reports_and_merges_tokens() {
+    let ws = tempfile::tempdir().unwrap();
+    let script = vec![
+        MockTurn::calls(
+            "Делегирую.",
+            call("task", r#"{"prompt":"прочитай note.txt"}"#),
+        ),
+        MockTurn::calls(
+            "Готово.",
+            call("done", r#"{"summary":"субагент отчитался"}"#),
+        ),
+    ];
+    let mut agent = Agent::new(
+        cfg(ws.path()),
+        factory_of(script),
+        sint_agent::standard_registry(),
+        None,
+    )
+    .unwrap();
+    let mut events = Vec::new();
+    let outcome = agent
+        .run("узнай содержимое", &mut |e| events.push(e))
+        .unwrap();
+    assert!(outcome.done);
+    assert_eq!(events_of(&events, "SubagentStart"), 1);
+    let dones: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::SubagentDone { .. }))
+        .collect();
+    assert_eq!(dones.len(), 1);
+    // Потомок получил тот же сценарий: его собственный task отклонён
+    // depth-гвардом, затем он завершился — родитель получил результат.
+    match dones[0] {
+        AgentEvent::SubagentDone { done, tokens, .. } => {
+            assert!(*done, "субагент завершился");
+            assert!(*tokens > 0, "токены потомка учтены");
+        }
+        _ => unreachable!(),
+    }
+    assert!(outcome.final_text.contains("субагент отчитался"));
+}
+
+#[test]
+fn task_recursion_denied_for_subagent() {
+    let ws = tempfile::tempdir().unwrap();
+    let script = vec![
+        MockTurn::calls(
+            "Пробую вложенный task.",
+            call("task", r#"{"prompt":"вложенная задача"}"#),
+        ),
+        MockTurn::calls("Ладно.", call("done", r#"{"summary":"сам справился"}"#)),
+    ];
+    let mut c = cfg(ws.path());
+    c.depth = 1;
+    let mut agent =
+        Agent::new(c, factory_of(script), sint_agent::standard_registry(), None).unwrap();
+    let mut events = Vec::new();
+    let outcome = agent
+        .run("попробуй делегировать", &mut |e| {
+            events.push(e)
+        })
+        .unwrap();
+    assert!(outcome.done);
+    assert_eq!(events_of(&events, "SubagentStart"), 0, "рекурсии нет");
+    assert!(
+        events.iter().any(|e| matches!(e,
+            AgentEvent::ToolResult { ok: false, output, .. }
+                if output.contains("вложенные субагенты запрещены")
+        )),
+        "гвард вернул отказ"
+    );
+}
+
+#[test]
+fn subagent_budget_stops_child() {
+    let ws = tempfile::tempdir().unwrap();
+    let parent = vec![
+        MockTurn::calls("Делегирую.", call("task", r#"{"prompt":"работай"}"#)),
+        MockTurn::calls("Принял.", call("done", r#"{"summary":"бюджет виден"}"#)),
+    ];
+    let child = vec![
+        MockTurn::calls("Читаю.", call("read_file", r#"{"path":"a.txt"}"#)),
+        MockTurn::calls("Читаю ещё.", call("read_file", r#"{"path":"b.txt"}"#)),
+        MockTurn::calls("Опять читаю.", call("read_file", r#"{"path":"c.txt"}"#)),
+    ];
+    let mut c = cfg(ws.path());
+    c.subagent_max_turns = 2;
+    let mut agent = Agent::new(
+        c,
+        queue_factory(vec![parent, child]),
+        sint_agent::standard_registry(),
+        None,
+    )
+    .unwrap();
+    let mut events = Vec::new();
+    let outcome = agent
+        .run("работай через субагента", &mut |e| {
+            events.push(e)
+        })
+        .unwrap();
+    assert!(outcome.done, "родитель пережил исчерпание бюджета потомка");
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            AgentEvent::SubagentDone {
+                done: false,
+                turns: 2,
+                ..
+            }
+        )),
+        "субагент остановлен бюджетом на 2 ходах"
+    );
+}

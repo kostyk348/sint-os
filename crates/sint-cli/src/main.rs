@@ -836,6 +836,45 @@ fn print_event(e: &sint_agent::AgentEvent) {
                 count, injected_tokens
             );
         }
+        sint_agent::AgentEvent::Plan { steps } => {
+            let done = steps.iter().filter(|s| s.status == "done").count();
+            let marks = steps
+                .iter()
+                .map(|s| {
+                    let m = match s.status.as_str() {
+                        "done" => "x",
+                        "in_progress" => ">",
+                        _ => " ",
+                    };
+                    format!("[{}] {}", m, s.title)
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            println!("\x1b[34m[план]\x1b[0m {}/{} — {}", done, steps.len(), marks);
+        }
+        sint_agent::AgentEvent::SubagentStart { prompt, budget } => {
+            let short: String = prompt.chars().take(80).collect();
+            println!(
+                "\x1b[35m[субагент]\x1b[0m старт (бюджет {} ходов): {}",
+                budget, short
+            );
+        }
+        sint_agent::AgentEvent::SubagentDone {
+            done,
+            turns,
+            tokens,
+        } => {
+            println!(
+                "\x1b[35m[субагент]\x1b[0m {} ({} ходов, {} токенов)",
+                if *done {
+                    "завершил"
+                } else {
+                    "бюджет исчерпан"
+                },
+                turns,
+                tokens
+            );
+        }
         sint_agent::AgentEvent::SkillMatched {
             name,
             injected_tokens,
@@ -1853,6 +1892,22 @@ fn cmd_rpc(provider: Option<String>, mock: bool, workspace: &PathBuf) -> i32 {
                         }
                         sint_agent::AgentEvent::MemoryInjected { count, injected_tokens } => {
                             serde_json::json!({"t":"memory","count":count,"injected_tokens":injected_tokens})
+                        }
+                        sint_agent::AgentEvent::Plan { steps } => {
+                            let done = steps.iter().filter(|s| s.status == "done").count();
+                            serde_json::json!({
+                                "t":"plan",
+                                "steps": steps.iter().map(|s| serde_json::json!({
+                                    "title": s.title, "status": s.status,
+                                })).collect::<Vec<_>>(),
+                                "done": done, "total": steps.len(),
+                            })
+                        }
+                        sint_agent::AgentEvent::SubagentStart { prompt, budget } => {
+                            serde_json::json!({"t":"subagent_start","prompt":prompt,"budget":budget})
+                        }
+                        sint_agent::AgentEvent::SubagentDone { done, turns, tokens } => {
+                            serde_json::json!({"t":"subagent_done","done":done,"turns":turns,"tokens":tokens})
                         }
                         sint_agent::AgentEvent::SkillMatched { name, injected_tokens } => {
                             serde_json::json!({"t":"skill","name":name,"injected_tokens":injected_tokens})

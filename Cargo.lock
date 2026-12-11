@@ -370,7 +370,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sint-actors"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "serde_json",
  "sint-brev",
@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "sint-agent"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -400,14 +400,14 @@ dependencies = [
 
 [[package]]
 name = "sint-brev"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "sint-cli"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "clap",
  "serde_json",
@@ -427,7 +427,7 @@ dependencies = [
 
 [[package]]
 name = "sint-contracts"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "serde",
  "sint-brev",
@@ -435,7 +435,7 @@ dependencies = [
 
 [[package]]
 name = "sint-eml"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "blake3",
  "serde",
@@ -445,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "sint-engine"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "blake3",
  "serde_json",
@@ -461,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "sint-homeo"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "blake3",
  "serde",
@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "sint-llm"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -477,7 +477,7 @@ dependencies = [
 
 [[package]]
 name = "sint-memory"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "serde_json",
  "sint-brev",
@@ -486,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "sint-oracles"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "serde_json",
  "sint-brev",
@@ -496,7 +496,7 @@ dependencies = [
 
 [[package]]
 name = "sint-skills"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "sint-brev",
  "tempfile",
@@ -504,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "sint-slicer"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "sint-contracts",
  "sint-homeo",
@@ -512,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "sint-sxp"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "blake3",
  "serde_json",
@@ -521,10 +521,11 @@ dependencies = [
 
 [[package]]
 name = "sint-tools"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "regex",
  "serde_json",
+ "sint-brev",
  "sint-contracts",
  "sint-homeo",
  "sint-llm",
@@ -534,7 +535,7 @@ dependencies = [
 
 [[package]]
 name = "sint-webui"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "blake3",
  "serde_json",
