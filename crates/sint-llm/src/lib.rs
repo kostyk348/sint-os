@@ -132,6 +132,10 @@ pub struct ToolDef {
 pub struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// Токены, прочитанные из prompt-кэша провайдера (хит).
+    pub cache_read: u64,
+    /// Токены, записанные в кэш на этом ходе (Anthropic cache_creation).
+    pub cache_write: u64,
 }
 
 impl Usage {
@@ -144,6 +148,7 @@ impl Usage {
         Self {
             input_tokens: 0,
             output_tokens: t,
+            ..Default::default()
         }
     }
 }
@@ -158,6 +163,12 @@ pub struct ChatRequest {
     pub temperature: f64,
     pub max_tokens: Option<u64>,
     pub stream: bool,
+    /// Ключ prompt-кэша: OpenAI prompt_cache_key (роутинг запросов с общим
+    /// префиксом в один кэш-шард). Стабилен в рамках сессии.
+    pub cache_key: Option<String>,
+    /// Удержание кэша: Anthropic ttl «5m»/«1h» на брейкпоинтах; OpenAI
+    /// prompt_cache_retention «in_memory»/«24h». None — умолчания провайдера.
+    pub cache_retention: Option<String>,
 }
 
 /// Ответ модели (после завершения стрима — накопленный).

@@ -81,6 +81,14 @@ impl OpenAiProvider {
             body["stream"] = json!(true);
             body["stream_options"] = json!({"include_usage": true});
         }
+        // Кэш-роутинг (ТЗ-2.0 §P3): ключ направляет запросы с общим префиксом
+        // в один шард; retention — явный выбор оператора.
+        if let Some(k) = &req.cache_key {
+            body["prompt_cache_key"] = json!(k);
+        }
+        if let Some(r) = &req.cache_retention {
+            body["prompt_cache_retention"] = json!(r);
+        }
         body
     }
 
@@ -295,10 +303,16 @@ pub fn parse_openai_response(out: &str) -> Result<ChatResponse, LlmError> {
     }
     let usage = v["usage"].as_object().map(|u| Usage {
         input_tokens: u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0),
+        cache_read: u
+            .get("prompt_tokens_details")
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
         output_tokens: u
             .get("completion_tokens")
             .and_then(Value::as_u64)
             .unwrap_or(0),
+        ..Default::default()
     });
     Ok(ChatResponse {
         content,
@@ -346,10 +360,16 @@ pub fn openai_stream_line(acc: &mut OpenAiStreamAcc, line: &str) -> Option<Strin
     if let Some(u) = v["usage"].as_object() {
         acc.usage = Some(Usage {
             input_tokens: u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0),
+            cache_read: u
+                .get("prompt_tokens_details")
+                .and_then(|d| d.get("cached_tokens"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
             output_tokens: u
                 .get("completion_tokens")
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
+            ..Default::default()
         });
     }
     let choice = match v["choices"].get(0) {
@@ -445,6 +465,8 @@ mod tests {
             temperature: 0.7,
             max_tokens: Some(1024),
             stream: false,
+            cache_key: None,
+            cache_retention: None,
         };
         let body = p.request_body(&req, false);
         assert_eq!(body["messages"][0]["role"], "system");

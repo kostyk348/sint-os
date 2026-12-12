@@ -875,6 +875,17 @@ fn print_event(e: &sint_agent::AgentEvent) {
                 tokens
             );
         }
+        sint_agent::AgentEvent::Cache { read, write, input } => {
+            let denom = read + write + input;
+            let share = if denom > 0 { read * 100 / denom } else { 0 };
+            println!(
+                "\x1b[36m[кэш]\x1b[0m чтение {} ток. ({}%), запись {} ток.",
+                read, share, write
+            );
+        }
+        sint_agent::AgentEvent::CacheBust { reason } => {
+            println!("\x1b[33m[кэш]\x1b[0m сброс префикса: {}", reason);
+        }
         sint_agent::AgentEvent::SkillMatched {
             name,
             injected_tokens,
@@ -1908,6 +1919,14 @@ fn cmd_rpc(provider: Option<String>, mock: bool, workspace: &PathBuf) -> i32 {
                         }
                         sint_agent::AgentEvent::SubagentDone { done, turns, tokens } => {
                             serde_json::json!({"t":"subagent_done","done":done,"turns":turns,"tokens":tokens})
+                        }
+                        sint_agent::AgentEvent::Cache { read, write, input } => {
+                            let denom = read + write + input;
+                            let share = if denom > 0 { read * 100 / denom } else { 0 };
+                            serde_json::json!({"t":"cache","read":read,"write":write,"input":input,"share":share})
+                        }
+                        sint_agent::AgentEvent::CacheBust { reason } => {
+                            serde_json::json!({"t":"cache_bust","reason":reason})
                         }
                         sint_agent::AgentEvent::SkillMatched { name, injected_tokens } => {
                             serde_json::json!({"t":"skill","name":name,"injected_tokens":injected_tokens})

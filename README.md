@@ -10,7 +10,7 @@
 
 ![CI](https://github.com/kostyk348/sint-os/actions/workflows/ci.yml/badge.svg)
 ![Release](https://img.shields.io/github/v/release/kostyk348/sint-os)
-![Tests](https://img.shields.io/badge/tests-213_passing-3fb950)
+![Tests](https://img.shields.io/badge/tests-216_passing-3fb950)
 ![Rust](https://img.shields.io/badge/Rust-stable-orange)
 ![License](https://img.shields.io/github/license/kostyk348/sint-os)
 
@@ -141,7 +141,7 @@ SINT-OS — агентский харнесс уровня Pi/Hermes **с пол
 
 ```bash
 cargo build --release -p sint-cli -p sint-sxp
-cargo test --workspace          # 213 тестов: E2E бинарником, API, BREV-программы, память, план/субагент, GUI-сервер
+cargo test --workspace          # 216 тестов: E2E бинарником, API, BREV-программы, память, план/субагент, кэш-контракт, GUI-сервер
 
 # Логин и статус провайдеров (ключи в .sint/keys.env, права 600)
 sint login --provider openai --key sk-...
@@ -390,7 +390,7 @@ account from a CLI tool you already use, or accepts a pasted token. Window
 
 ```bash
 cargo build --release -p sint-cli -p sint-sxp
-cargo test --workspace          # 213 tests: binary E2E, API, BREV programs, memory, plan/subagent, GUI server
+cargo test --workspace          # 216 tests: binary E2E, API, BREV programs, memory, plan/subagent, cache contract, GUI server
 
 sint login --provider openai --key sk-...
 sint providers

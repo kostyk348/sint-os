@@ -305,8 +305,13 @@ pub fn from_code_assist(v: &Value, model: &str) -> ChatResponse {
         }
     }
     let usage = resp["usageMetadata"].as_object().map(|u| Usage {
+        cache_read: u
+            .get("cachedContentTokenCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
         input_tokens: u["promptTokenCount"].as_u64().unwrap_or(0),
         output_tokens: u["candidatesTokenCount"].as_u64().unwrap_or(0),
+        ..Default::default()
     });
     ChatResponse {
         content,
@@ -458,6 +463,8 @@ mod tests {
             temperature: 0.4,
             max_tokens: Some(512),
             stream: false,
+            cache_key: None,
+            cache_retention: None,
         }
     }
 

@@ -254,6 +254,7 @@ pub fn responses_to_chat(v: &Value, model: &str) -> ChatResponse {
     let usage = v["usage"].as_object().map(|u| Usage {
         input_tokens: u["input_tokens"].as_u64().unwrap_or(0),
         output_tokens: u["output_tokens"].as_u64().unwrap_or(0),
+        ..Default::default()
     });
     ChatResponse {
         content,
@@ -339,6 +340,7 @@ impl CodexStreamAcc {
                 self.usage = resp["usage"].as_object().map(|u| Usage {
                     input_tokens: u["input_tokens"].as_u64().unwrap_or(0),
                     output_tokens: u["output_tokens"].as_u64().unwrap_or(0),
+                    ..Default::default()
                 });
                 None
             }
@@ -476,6 +478,8 @@ mod tests {
             temperature: 0.5,
             max_tokens: None,
             stream: false,
+            cache_key: None,
+            cache_retention: None,
         }
     }
 

@@ -790,3 +790,165 @@ fn subagent_budget_stops_child() {
         "субагент остановлен бюджетом на 2 ходах"
     );
 }
+
+// ━━━━━━━━━━ кэш-контракт (ТЗ-2.0 §P3) ━━━━━━━━━━
+
+fn done_script() -> Vec<MockTurn> {
+    vec![MockTurn::calls_cached(
+        "Готово.",
+        call("done", r#"{"summary":"ок"}"#),
+        320,
+        0,
+    )]
+}
+
+fn jsonl_of(ws: &std::path::Path) -> String {
+    let mut out = String::new();
+    let dir = ws.join(".sint/sessions");
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.filter_map(|e| e.ok()) {
+            if let Ok(t) = std::fs::read_to_string(e.path()) {
+                out.push_str(&t);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn memory_injection_goes_to_context_and_keeps_prefix() {
+    let ws = tempfile::tempdir().unwrap();
+    let mdir = ws.path().join(".sint/memory");
+    std::fs::create_dir_all(&mdir).unwrap();
+    let m = sint_memory::Memory {
+        id: "m-cache".into(),
+        title: "правило кэша".into(),
+        kind: "decision".into(),
+        tags: vec!["кэш".into()],
+        body: "решение: префикс запроса не должен ломаться между ходами".into(),
+        created: 1,
+        updated: 1,
+        hits: 0,
+    };
+    sint_memory::save(&mdir, &m).unwrap();
+    let mut c = cfg(ws.path());
+    c.memory_dir = Some(mdir);
+    let agent = Agent::new(
+        c.clone(),
+        factory_of(done_script()),
+        sint_agent::standard_registry(),
+        None,
+    )
+    .unwrap();
+    let sid = agent.session_id().to_string();
+
+    let mut agent = agent;
+    let mut ev1 = Vec::new();
+    agent
+        .run("как не ломать префикс запроса", &mut |e| ev1.push(e))
+        .unwrap();
+    assert_eq!(events_of(&ev1, "MemoryInjected"), 1, "память припомнена");
+    assert_eq!(
+        events_of(&ev1, "CacheBust"),
+        0,
+        "первый ход — база, бастов нет"
+    );
+
+    // Вторая задача (прод-поток: resume новой сессии): память теперь в
+    // user-сообщении-контексте, system и инструменты неизменны — префикс
+    // стабилен и кэш провайдера читается.
+    let mut a2 = Agent::resume(
+        c.clone(),
+        factory_of(done_script()),
+        sint_agent::standard_registry(),
+        None,
+        &sid,
+    )
+    .unwrap();
+    let mut ev2 = Vec::new();
+    a2.run("повторная задача про префикс", &mut |e| ev2.push(e))
+        .unwrap();
+    assert_eq!(
+        events_of(&ev2, "CacheBust"),
+        0,
+        "префикс не сломан между запусками"
+    );
+    let log = jsonl_of(ws.path());
+    assert_eq!(
+        log.matches("\"t\":\"context\"").count(),
+        2,
+        "по контексту на запуск"
+    );
+    assert!(log.contains("\"t\":\"cache\""), "телеметрия кэша в журнале");
+    assert!(log.contains("\"prefix_hash\""), "хэш префикса персистится");
+
+    // Третья задача после resume: контекст-сообщения восстанавливаются,
+    // префикс не бастится.
+    let mut a3 = Agent::resume(
+        c.clone(),
+        factory_of(done_script()),
+        sint_agent::standard_registry(),
+        None,
+        &sid,
+    )
+    .unwrap();
+    let mut ev3 = Vec::new();
+    a3.run("третья задача после resume", &mut |e| {
+        ev3.push(e)
+    })
+    .unwrap();
+    assert_eq!(
+        events_of(&ev3, "CacheBust"),
+        0,
+        "resume воспроизвёл историю точно"
+    );
+}
+
+#[test]
+fn tool_whitelist_change_busts_prefix_and_reports() {
+    let ws = tempfile::tempdir().unwrap();
+    let dir = ws.path().join(".sint/skills");
+    let mut sk = Skill::new("cache-maker");
+    sk.triggers = vec!["кэш-тег".into()];
+    sk.instructions = "завершай сразу".into();
+    sk.tools = vec!["read_file".into(), "done".into()];
+    save(&dir, &sk).unwrap();
+    let mut c = cfg(ws.path());
+    c.skills_dir = Some(dir);
+    let agent = Agent::new(
+        c.clone(),
+        factory_of(done_script()),
+        sint_agent::standard_registry(),
+        None,
+    )
+    .unwrap();
+    let sid = agent.session_id().to_string();
+    let mut agent = agent;
+    let mut ev1 = Vec::new();
+    agent
+        .run("задача без навыка", &mut |e| ev1.push(e))
+        .unwrap();
+    assert_eq!(events_of(&ev1, "CacheBust"), 0);
+
+    // Навык сужает набор инструментов в запросе — это честный баст кэша,
+    // и гвард обязан о нём сообщить.
+    let mut a2 = Agent::resume(
+        c,
+        factory_of(done_script()),
+        sint_agent::standard_registry(),
+        None,
+        &sid,
+    )
+    .unwrap();
+    let mut ev2 = Vec::new();
+    a2.run("задача с навыком кэш-тег", &mut |e| {
+        ev2.push(e)
+    })
+    .unwrap();
+    assert_eq!(events_of(&ev2, "SkillMatched"), 1);
+    assert_eq!(
+        events_of(&ev2, "CacheBust"),
+        1,
+        "смена тулов — баст с причиной"
+    );
+}
