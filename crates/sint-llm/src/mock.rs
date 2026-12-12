@@ -27,6 +27,24 @@ impl MockTurn {
             usage: None,
         }
     }
+    /// Ход с явной кэш-телеметрией: для E2E префикс-кэша (§P3).
+    pub fn calls_cached(
+        content: impl Into<String>,
+        tool_calls: Vec<ToolCall>,
+        cache_read: u64,
+        cache_write: u64,
+    ) -> Self {
+        Self {
+            content: content.into(),
+            tool_calls,
+            usage: Some(Usage {
+                input_tokens: 320,
+                output_tokens: 48,
+                cache_read,
+                cache_write,
+            }),
+        }
+    }
 }
 
 pub struct MockProvider {
@@ -87,7 +105,7 @@ impl MockProvider {
     /// Сценарий «план»: ведёт план из трёх шагов, завершает.
     pub fn plan_demo() -> Vec<MockTurn> {
         vec![
-            MockTurn::calls(
+            MockTurn::calls_cached(
                 "Составляю план из трёх шагов.",
                 vec![demo_call(
                     "plan",
@@ -96,8 +114,10 @@ impl MockProvider {
                     {"title":"Написать решение","status":"in_progress"},
                     {"title":"Проверить результат","status":"pending"}]}"#,
                 )],
+                0,
+                320,
             ),
-            MockTurn::calls(
+            MockTurn::calls_cached(
                 "Завершаю оставшиеся шаги.",
                 vec![demo_call(
                     "plan",
@@ -106,13 +126,17 @@ impl MockProvider {
                     {"title":"Написать решение","status":"done"},
                     {"title":"Проверить результат","status":"done"}]}"#,
                 )],
+                320,
+                0,
             ),
-            MockTurn::calls(
+            MockTurn::calls_cached(
                 "План выполнен полностью.",
                 vec![demo_call(
                     "done",
                     r#"{"summary":"план из 3 шагов выполнен: изучение, решение, проверка"}"#,
                 )],
+                320,
+                0,
             ),
         ]
     }
@@ -123,19 +147,23 @@ impl MockProvider {
     /// рекурсии в живом цикле.
     pub fn task_demo() -> Vec<MockTurn> {
         vec![
-            MockTurn::calls(
+            MockTurn::calls_cached(
                 "Делегирую чтение субагенту.",
                 vec![demo_call(
                     "task",
                     r#"{"prompt":"Прочитай файл note.txt в корне workspace и верни его первую строку"}"#,
                 )],
+                0,
+                320,
             ),
-            MockTurn::calls(
+            MockTurn::calls_cached(
                 "Субагент всё прочитал.",
                 vec![demo_call(
                     "done",
                     r#"{"summary":"субагент прочитал note.txt: первая строка получена"}"#,
                 )],
+                320,
+                0,
             ),
         ]
     }
@@ -175,6 +203,7 @@ impl Provider for MockProvider {
                     .iter()
                     .map(|c| c.arguments.len() as u64 / 4)
                     .sum::<u64>(),
+            ..Default::default()
         });
         self.tokens += usage.total();
         let has_calls = !turn.tool_calls.is_empty();

@@ -878,6 +878,14 @@ pub fn handle<W: std::io::Write>(
                     AgentEvent::SubagentDone { done, turns, tokens } => {
                         json!({"t": "subagent_done", "done": done, "turns": turns, "tokens": tokens})
                     }
+                    AgentEvent::Cache { read, write, input } => {
+                        let denom = read + write + input;
+                        let share = if denom > 0 { read * 100 / denom } else { 0 };
+                        json!({"t": "cache", "read": read, "write": write, "input": input, "share": share})
+                    }
+                    AgentEvent::CacheBust { reason } => {
+                        json!({"t": "cache_bust", "reason": reason})
+                    }
                     AgentEvent::ApprovalRequested { name, arguments } => {
                         json!({"t": "approval", "name": name, "arguments": arguments})
                     }

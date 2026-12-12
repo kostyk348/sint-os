@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SINT-OS · GUI v4.8</title>
+<title>SINT-OS · GUI v4.9</title>
 <style>
 /* ━━━━━━━━━━━ дизайн-система v1.0: токены, тёмная/светлая темы ━━━━━━━━━━━ */
 :root {
@@ -929,7 +929,7 @@ function openChat(opts) {
         </div>
       </div>`,
     footHtml: `<span data-f="session">сессия: —</span><span data-f="turns">ходы: 0</span><span data-f="time"></span>
-      <span class="grow"></span><span data-f="tokens">токены: 0</span><span data-f="skill"></span>`,
+      <span class="grow"></span><span data-f="tokens">токены: 0</span><span data-f="cache" class="hint"></span><span data-f="skill"></span>`,
     onShown(w) {
       const sel = $('.chat-bot', w.el);
       App.bots.forEach(b => {
@@ -1239,6 +1239,14 @@ async function sendChat(w) {
             chatEvline(w, 'субагент', 'skill', ev.done
               ? 'завершил (' + ev.turns + ' ходов, ' + ev.tokens + ' ток.)'
               : 'бюджет исчерпан (' + ev.turns + ' ходов)');
+            break;
+          case 'cache': {
+            const cf = $('[data-f=cache]', w.el);
+            if (cf) cf.textContent = ev.share > 0 ? 'кэш: ' + ev.share + '%' : '';
+            break;
+          }
+          case 'cache_bust':
+            chatEvline(w, 'кэш', 'skill', 'сброс префикса: ' + ev.reason);
             break;
           case 'skill':
             chatEvline(w, 'навык', 'skill', ev.name + ' активирован (инъекция ' + ev.injected_tokens + ' ток.)');

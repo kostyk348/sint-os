@@ -72,7 +72,7 @@ WSA = BASE + '/a'
 pa = start(WSA, '127.0.0.1:8938', 'mock://demo')
 ba = 'http://127.0.0.1:8938'
 sa = wait_up(ba)
-check('S1: serve поднялся, версия 1.8.0', sa is not None and '1.8.0' in sa, sa)
+check('S1: serve поднялся, версия 1.10.0', sa is not None and '1.10.0' in sa, sa)
 
 # ━━ сервер B: без провайдера (гейт чата) ━━
 WSB = BASE + '/b'
@@ -162,6 +162,30 @@ denied = any('вложенные субагенты запрещены' in open(
 check('P4: потомку отказано во вложенном task (depth-гвард)', denied and len(sess) >= 2, f'{len(sess)} сессий')
 fin = [e for e in ev if e.get('t') == 'assistant_final']
 check('P4b: родитель получил итог потомка', bool(fin) and 'субагент' in json.dumps(fin, ensure_ascii=False), json.dumps(fin)[:90])
+
+# ━━ кэш-контракт (v1.10.0): телеметрия и стабильность префикса ━━
+# Оба чата — без навыков (автонавыки честно бастят префикс сменой тулов,
+# это покрыто юнит-тестом гварда); здесь проверяем чистую стабильность.
+shutil.rmtree(os.path.join(WSC, '.sint', 'skills'), ignore_errors=True)
+ev = stream_chat(cbase, {'task': 'выполни план из трёх шагов ещё раз'})
+caches = [e for e in ev if e.get('t') == 'cache']
+check('P5: телеметрия кэша (чтение+запись в стриме)', len(caches) >= 2 and any(e.get('read', 0) > 0 for e in caches) and any(e.get('write', 0) > 0 for e in caches), json.dumps(caches)[:130])
+check('P5b: доля кэша ≥ 50% на поздних ходах', any(e.get('share', 0) >= 50 for e in caches), str([e.get('share') for e in caches]))
+sid = None
+for e in ev:
+    if e.get('t') == 'final' and e.get('session'):
+        sid = e['session']
+check('P5c: id сессии в финале стрима', sid is not None, str(sid))
+# Автонавыки P5-чата могли бы честно бастить префикс (смена тулов — это
+# покрыто юнит-тестом гварда); для чистой регрессии префикса убираем их.
+shutil.rmtree(os.path.join(WSC, '.sint', 'skills'), ignore_errors=True)
+ev = stream_chat(cbase, {'task': 'и ещё раз, продолжай сессию', 'session': sid})
+check('P6: продолжение сессии — кэш не бастится', not any(e.get('t') == 'cache_bust' for e in ev), 'cache_bust отсутствует')
+caches2 = [e for e in ev if e.get('t') == 'cache']
+check('P6b: телеметрия в продолжении', len(caches2) >= 1, str(len(caches2)))
+sess = sorted(glob.glob(os.path.join(WSC, '.sint', 'sessions', '*.jsonl')))
+log = ''.join(open(x, encoding='utf-8').read() for x in sess)
+check('P7: prefix_hash и cache-итоги персистятся', '"prefix_hash":' in log and '"cache_read":' in log, '')
 
 # ━━ skills/get (новое в 1.5.9) ━━
 st, b = req(ba, 'GET', '/api/v1/skills')

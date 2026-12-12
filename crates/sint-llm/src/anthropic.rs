@@ -82,18 +82,8 @@ impl AnthropicProvider {
 
     /// Тело запроса (публично для тестов).
     pub fn request_body(&self, req: &ChatRequest, stream: bool) -> Value {
-        let mut body = json!({
-            "model": if req.model.is_empty() { self.model.clone() } else { req.model.clone() },
-            "temperature": req.temperature,
-            "max_tokens": req.max_tokens.or(self.max_tokens).unwrap_or(4096),
-            "messages": anthropic_messages(req),
-        });
-        if let Some(sys) = system_of(req) {
-            body["system"] = json!(sys);
-        }
-        if !req.tools.is_empty() {
-            body["tools"] = Value::Array(req.tools.iter().map(tool_def_anthropic).collect());
-        }
+        let max_fb = self.max_tokens;
+        let mut body = anthropic_body(req, &self.model, max_fb);
         if stream {
             body["stream"] = json!(true);
         }
@@ -118,6 +108,53 @@ impl AnthropicProvider {
             body: msg,
         }
     }
+}
+
+/// Тело запроса Messages API с кэш-брейкпоинтами (ТЗ-2.0 §P3):
+/// system, последний инструмент и последнее сообщение — максимум 3 из
+/// 4 допустимых брейкпоинтов. Публично для тестов.
+pub fn anthropic_body(req: &ChatRequest, model_fb: &str, max_fb: Option<u64>) -> Value {
+    let mut body = json!({
+        "model": if req.model.is_empty() { model_fb.to_string() } else { req.model.clone() },
+        "temperature": req.temperature,
+        "max_tokens": req.max_tokens.or(max_fb).unwrap_or(4096),
+        "messages": anthropic_messages(req),
+    });
+    // Кэш-брейкпоинт на system: стабильный префикс сессии.
+    if let Some(sys) = system_of(req) {
+        let ttl = req.cache_retention.as_deref().unwrap_or("5m");
+        body["system"] = json!([{
+            "type": "text",
+            "text": sys,
+            "cache_control": {"type": "ephemeral", "ttl": ttl},
+        }]);
+    }
+    if !req.tools.is_empty() {
+        let mut tools: Vec<Value> = req.tools.iter().map(tool_def_anthropic).collect();
+        if let Some(last) = tools.last_mut() {
+            last["cache_control"] = json!({"type": "ephemeral"});
+        }
+        body["tools"] = Value::Array(tools);
+    }
+    // Кэш-брейкпоинт на последнем сообщении: весь разговор пишется в кэш
+    // и целиком читается на следующем ходе.
+    if let Some(blocks) = body["messages"].as_array_mut() {
+        if let Some(last) = blocks.last_mut() {
+            if last["content"].is_string() {
+                let t = last["content"].as_str().unwrap_or_default().to_string();
+                last["content"] = json!([{
+                    "type": "text",
+                    "text": t,
+                    "cache_control": {"type": "ephemeral"},
+                }]);
+            } else if let Some(inner) = last["content"].as_array_mut() {
+                if let Some(b) = inner.last_mut() {
+                    b["cache_control"] = json!({"type": "ephemeral"});
+                }
+            }
+        }
+    }
+    body
 }
 
 fn system_of(req: &ChatRequest) -> Option<String> {
@@ -209,6 +246,14 @@ pub fn parse_anthropic_response(out: &str) -> Result<ChatResponse, LlmError> {
     let usage = v["usage"].as_object().map(|u| Usage {
         input_tokens: u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
         output_tokens: u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
+        cache_read: u
+            .get("cache_read_input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        cache_write: u
+            .get("cache_creation_input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
     });
     Ok(ChatResponse {
         content,
@@ -256,6 +301,12 @@ pub fn anthropic_stream_event(acc: &mut AnthropicStreamAcc, data: &str) -> Optio
             acc.usage = Some(Usage {
                 input_tokens: it,
                 output_tokens: 0,
+                cache_read: v["message"]["usage"]["cache_read_input_tokens"]
+                    .as_u64()
+                    .unwrap_or(0),
+                cache_write: v["message"]["usage"]["cache_creation_input_tokens"]
+                    .as_u64()
+                    .unwrap_or(0),
             });
             None
         }
@@ -290,7 +341,17 @@ pub fn anthropic_stream_event(acc: &mut AnthropicStreamAcc, data: &str) -> Optio
         Some("message_delta") => {
             acc.finish = v["delta"]["stop_reason"].as_str().map(str::to_string);
             let ot = v["usage"]["output_tokens"].as_u64().unwrap_or(0);
+            let cr = v["usage"]["cache_read_input_tokens"].as_u64().unwrap_or(0);
+            let cw = v["usage"]["cache_creation_input_tokens"]
+                .as_u64()
+                .unwrap_or(0);
             if let Some(u) = acc.usage.as_mut() {
+                if cr > 0 {
+                    u.cache_read = cr;
+                }
+                if cw > 0 {
+                    u.cache_write = cw;
+                }
                 u.output_tokens = ot;
             }
             None
@@ -439,10 +500,12 @@ mod tests {
             temperature: 0.7,
             max_tokens: None,
             stream: false,
+            cache_key: None,
+            cache_retention: None,
         };
         let p = AnthropicProvider::new("http://x/v1", Some("k".into()), "claude-x");
         let body = p.request_body(&req, false);
-        assert_eq!(body["system"], "sys");
+        assert_eq!(body["system"][0]["text"], "sys");
         assert_eq!(body["messages"][0]["content"][0]["type"], "text");
         let asst = &body["messages"][1]["content"];
         assert_eq!(asst[0]["text"], "делаю");
@@ -502,5 +565,47 @@ mod tests {
         );
         assert_eq!(acc.content, "привет");
         assert_eq!(acc.last_delta.as_deref(), Some("вет"));
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    use crate::{Message, ToolDef};
+
+    #[test]
+    fn cache_breakpoints_on_stable_prefix() {
+        let req = ChatRequest {
+            model: String::new(),
+            system: Some("стабильный промпт системы".into()),
+            messages: vec![Message::user("задача")],
+            tools: vec![ToolDef {
+                name: "read_file".into(),
+                description: "чтение".into(),
+                parameters: serde_json::json!({"type": "object"}),
+            }],
+            temperature: 0.5,
+            max_tokens: None,
+            stream: false,
+            cache_key: Some("s-1".into()),
+            cache_retention: Some("1h".into()),
+        };
+        let body = anthropic_body(&req, "claude-x", None);
+        // system — блок с cache_control и ttl из cache_retention
+        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(body["system"][0]["cache_control"]["ttl"], "1h");
+        assert_eq!(body["system"][0]["text"], "стабильный промпт системы");
+        // последний инструмент — брейкпоинт
+        assert_eq!(body["tools"][0]["cache_control"]["type"], "ephemeral");
+        // последнее сообщение — брейкпоинт (весь разговор кэшируется)
+        let msgs = body["messages"].as_array().unwrap();
+        let last = msgs.last().unwrap();
+        assert_eq!(last["content"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(last["content"][0]["text"], "задача");
+        // без retention — ttl по умолчанию 5m
+        let mut req2 = req.clone();
+        req2.cache_retention = None;
+        let body2 = anthropic_body(&req2, "claude-x", None);
+        assert_eq!(body2["system"][0]["cache_control"]["ttl"], "5m");
     }
 }

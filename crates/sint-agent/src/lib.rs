@@ -63,6 +63,9 @@ pub struct AgentConfig {
     /// Глубина вложенности: 0 — корневой агент (может делегировать task),
     /// 1+ — субагент (task запрещён, ТЗ-2.0 §P2).
     pub depth: u8,
+    /// Удержание prompt-кэша: «1h» (Anthropic ttl брейкпоинтов) или
+    /// «24h» (OpenAI prompt_cache_retention). None — умолчания провайдера.
+    pub cache_retention: Option<String>,
     pub tool_timeout_s: u64,
     pub tool_max_output: usize,
     pub temperature: f64,
@@ -87,6 +90,7 @@ impl AgentConfig {
             max_turns: 24,
             subagent_max_turns: 8,
             depth: 0,
+            cache_retention: None,
             tool_timeout_s: 60,
             tool_max_output: 8000,
             temperature: 0.7,
@@ -161,6 +165,10 @@ pub enum AgentEvent {
     SubagentStart { prompt: String, budget: u32 },
     /// Субагент завершил или упёрся в бюджет.
     SubagentDone { done: bool, turns: u32, tokens: u64 },
+    /// Телеметрия prompt-кэша провайдера за ход (ТЗ-2.0 §P3).
+    Cache { read: u64, write: u64, input: u64 },
+    /// Префикс запроса изменился — кэш провайдера будет сброшен.
+    CacheBust { reason: String },
     /// Запрошено подтверждение (approval-слой).
     ApprovalRequested { name: String, arguments: String },
     /// Финальный текст задачи.
@@ -229,6 +237,12 @@ pub struct Session {
     pub provider: String,
     pub turns: u32,
     pub tokens: u64,
+    /// Суммарно прочитано из prompt-кэша (телеметрия §P3).
+    pub cache_read: u64,
+    /// Суммарно записано в prompt-кэш.
+    pub cache_write: u64,
+    /// Хэш префикса последнего запроса (гвард целостности кэша §P3).
+    pub prefix_hash: Option<u64>,
     pub messages: Vec<Message>,
 }
 
@@ -252,6 +266,12 @@ pub struct Agent {
     /// Внешняя отмена (GUI ставит при разрыве соединения): run() завершается
     /// на ближайшей границе хода/тул-колла, токены не расходуются дальше.
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Полный хэш префикса последнего отправленного запроса (кэш-гвард §P3).
+    last_full_hash: Option<u64>,
+    /// Длина истории на момент последней отправки (граница «хвоста» хода).
+    sent_len: Option<usize>,
+    /// Длина истории на старте текущего run() (до контекста и задачи).
+    base_len: Option<usize>,
 }
 
 impl Agent {
@@ -270,6 +290,9 @@ impl Agent {
             .unwrap_or(0);
         let id = format!("s-{:x}", now as u64);
         let session = Session {
+            cache_read: 0,
+            cache_write: 0,
+            prefix_hash: None,
             id: id.clone(),
             created: now as u64,
             model: provider.model().to_string(),
@@ -301,6 +324,9 @@ impl Agent {
             provider: String::new(),
             turns: 0,
             tokens: 0,
+            cache_read: 0,
+            cache_write: 0,
+            prefix_hash: None,
             messages: Vec::new(),
         };
         for line in text.lines() {
@@ -323,6 +349,16 @@ impl Agent {
                 Some("final") => {
                     session.turns = v["turns"].as_u64().unwrap_or(0) as u32;
                     session.tokens = v["tokens"].as_u64().unwrap_or(0);
+                    session.cache_read = v["cache_read"].as_u64().unwrap_or(0);
+                    session.cache_write = v["cache_write"].as_u64().unwrap_or(0);
+                    session.prefix_hash = v["prefix_hash"].as_u64();
+                }
+                Some("context") => {
+                    // Динамика запуска (навык/память) в user-сообщении —
+                    // часть истории и часть кэшируемого префикса.
+                    if let Ok(m) = serde_json::from_value::<Message>(v["message"].clone()) {
+                        session.messages.push(m);
+                    }
                 }
                 Some("undo") => {
                     // Откат к checkpoint: длина истории сохранена в событии.
@@ -424,6 +460,9 @@ impl Agent {
             approver: None,
             last_checkpoint: None,
             cancel: None,
+            last_full_hash: None,
+            sent_len: None,
+            base_len: None,
         };
         if fresh {
             agent.save_event(&serde_json::json!({
@@ -497,6 +536,10 @@ impl Agent {
             return false;
         }
         self.session.messages.truncate(to);
+        self.last_full_hash = None;
+        self.sent_len = None;
+        self.base_len = None;
+        self.session.prefix_hash = None;
         self.save_event(&serde_json::json!({
             "t": "undo",
             "to": to,
@@ -538,6 +581,8 @@ impl Agent {
             temperature: 0.2,
             max_tokens: Some(400),
             stream: false,
+            cache_key: None,
+            cache_retention: None,
         };
         // Отдельный экземпляр провайдера: основной скрипт не расходуется.
         let summary = match (self.factory)().chat(&chat) {
@@ -599,12 +644,16 @@ impl Agent {
             .flatten();
         let mut injected_tokens = 0u64;
         let mut allowed: Option<Vec<String>> = None;
-        let mut system = self.cfg.system.clone();
+        // Кэш-контракт §P3: system заморожен на всю сессию. Динамика этого
+        // запуска (навык, припоминания) идёт в user-сообщение-контекст —
+        // префикс запроса остаётся байт-в-байт стабильным.
+        let system = self.cfg.system.clone();
+        let mut preface = String::new();
         if let Some(m) = &matched {
             let block = system_block(&m.skill);
             injected_tokens = m.injected_tokens();
-            system.push_str("\n\n");
-            system.push_str(&block);
+            preface.push_str("[Контекст задачи — навык]\n");
+            preface.push_str(&block);
             allowed = allowed_tools(&m.skill, &self.registry.names());
             sink(AgentEvent::SkillMatched {
                 name: m.skill.name.clone(),
@@ -622,8 +671,11 @@ impl Agent {
             if let Some((block, toks, ids)) =
                 memory_inject(mdir, user_prompt, MEMORY_MAX, MEMORY_BUDGET)
             {
-                system.push_str("\n\n");
-                system.push_str(&block);
+                if !preface.is_empty() {
+                    preface.push_str("\n\n");
+                }
+                preface.push_str("[Контекст задачи — память]\n");
+                preface.push_str(&block);
                 injected_tokens += toks;
                 sint_memory::bump_hits(mdir, &ids);
                 sink(AgentEvent::MemoryInjected {
@@ -638,6 +690,14 @@ impl Agent {
             }
         }
 
+        self.base_len = Some(self.session.messages.len());
+        if !preface.is_empty() {
+            self.session.messages.push(Message::user(preface));
+            self.save_event(&serde_json::json!({
+                "t": "context",
+                "message": serde_json::to_value(self.session.messages.last().unwrap()).unwrap(),
+            }));
+        }
         self.session.messages.push(Message::user(user_prompt));
         self.save_event(&serde_json::json!({
             "t": "msg",
@@ -681,6 +741,40 @@ impl Agent {
                     .collect(),
                 None => self.registry.defs(),
             };
+            // Кэш-гвард §P3: всё, что было отправлено раньше, обязано остаться
+            // байт-в-байт тем же — иначе провайдер сбросит кэш и пересчитает
+            // префикс по полной цене. Граница прошлого хода — sent_len.
+            let msgs = &self.session.messages;
+            let check_len = if turn == 1 {
+                self.base_len.unwrap_or(0)
+            } else {
+                self.sent_len.unwrap_or(0)
+            };
+            let prefix_h = prefix_hash(&system, &defs, &msgs[..check_len.min(msgs.len())]);
+            let full_h = prefix_hash(&system, &defs, msgs);
+            if self.last_full_hash.is_some() && self.last_full_hash != Some(prefix_h) {
+                sink(AgentEvent::CacheBust {
+                    reason: "префикс изменился между запросами".into(),
+                });
+                self.save_event(&serde_json::json!({
+                    "t": "cache_bust",
+                    "reason": "префикс изменился между запросами",
+                }));
+            } else if turn == 1
+                && self.last_full_hash.is_none()
+                && self.session.prefix_hash.is_some()
+                && self.session.prefix_hash != Some(prefix_h)
+            {
+                sink(AgentEvent::CacheBust {
+                    reason: "префикс сессии изменился (промпт, инструменты или история)".into(),
+                });
+                self.save_event(&serde_json::json!({
+                    "t": "cache_bust",
+                    "reason": "префикс сессии изменился (промпт, инструменты или история)",
+                }));
+            }
+            self.last_full_hash = Some(full_h);
+            self.sent_len = Some(msgs.len());
             let req = ChatRequest {
                 model: self.provider.model().to_string(),
                 system: Some(system.clone()),
@@ -689,6 +783,8 @@ impl Agent {
                 temperature: self.cfg.temperature,
                 max_tokens: None,
                 stream: true,
+                cache_key: Some(self.session.id.clone()),
+                cache_retention: self.cfg.cache_retention.clone(),
             };
             let resp = {
                 let provider = &mut self.provider;
@@ -701,6 +797,21 @@ impl Agent {
             };
             let usage = resp.usage.unwrap_or_else(|| Usage::estimate(&resp.content));
             self.session.tokens += usage.total();
+            self.session.cache_read += usage.cache_read;
+            self.session.cache_write += usage.cache_write;
+            if usage.cache_read > 0 || usage.cache_write > 0 {
+                sink(AgentEvent::Cache {
+                    read: usage.cache_read,
+                    write: usage.cache_write,
+                    input: usage.input_tokens,
+                });
+                self.save_event(&serde_json::json!({
+                    "t": "cache",
+                    "read": usage.cache_read,
+                    "write": usage.cache_write,
+                    "input": usage.input_tokens,
+                }));
+            }
 
             let calls = resp.tool_calls.clone();
             self.session.messages.push(Message::assistant_with_calls(
@@ -878,6 +989,22 @@ impl Agent {
             &note,
             artifact.as_deref().filter(|_| success),
         );
+        // Кэш-контракт: хэш полной истории на конце хода — это префикс
+        // следующего запуска (контекст+задача пойдут после него).
+        let defs_at_end = match &allowed {
+            Some(list) => self
+                .registry
+                .defs()
+                .into_iter()
+                .filter(|d| list.contains(&d.name))
+                .collect(),
+            None => self.registry.defs(),
+        };
+        let end_h = prefix_hash(&self.cfg.system, &defs_at_end, &self.session.messages);
+        self.last_full_hash = Some(end_h);
+        self.session.prefix_hash = Some(end_h);
+        self.sent_len = None;
+        self.base_len = None;
         self.save_event(&serde_json::json!({
             "t": "final",
             "done": done,
@@ -885,6 +1012,9 @@ impl Agent {
             "final": final_text,
             "turns": turn,
             "tokens": self.session.tokens,
+            "cache_read": self.session.cache_read,
+            "cache_write": self.session.cache_write,
+            "prefix_hash": self.session.prefix_hash,
         }));
 
         // Слой навыков: статистика применения + авто-создание нового навыка.
@@ -990,6 +1120,8 @@ impl Agent {
             temperature: 0.2,
             max_tokens: Some(1200),
             stream: false,
+            cache_key: None,
+            cache_retention: None,
         };
         match self.provider.chat(&req) {
             Ok(resp) => match parse_distill(&resp.content) {
@@ -1370,6 +1502,29 @@ impl Tool for TaskToolDef {
 }
 
 // ━━━━━━━━━━ сессии: список/чтение ━━━━━━━━━━
+
+/// Хэш канонического префикса запроса: system + инструменты + сообщения.
+/// Детерминирован (DefaultHasher): одно и то же содержимое — один хэш.
+fn prefix_hash(system: &str, defs: &[sint_llm::ToolDef], msgs: &[Message]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    system.hash(&mut h);
+    for d in defs {
+        d.name.hash(&mut h);
+        d.description.hash(&mut h);
+        d.parameters.to_string().hash(&mut h);
+    }
+    for m in msgs {
+        format!("{:?}", m.role).hash(&mut h);
+        m.content.hash(&mut h);
+        for tc in &m.tool_calls {
+            tc.id.hash(&mut h);
+            tc.name.hash(&mut h);
+            tc.arguments.hash(&mut h);
+        }
+    }
+    h.finish()
+}
 
 /// Список сессий в каталоге (для `sint sessions` и webui).
 pub fn list_sessions(dir: &std::path::Path) -> Vec<serde_json::Value> {

@@ -165,6 +165,8 @@ impl Worker for LlmWorker {
             temperature: self.temperature,
             max_tokens: None,
             stream: false, // ролевым воркерам стрим не нужен; retry встроен
+            cache_key: None,
+            cache_retention: None,
         };
         let resp = self.provider.chat(&chat).map_err(|e| match e {
             sint_llm::LlmError::Transport(m) => ActorError::Transport(m),
