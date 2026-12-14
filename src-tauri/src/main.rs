@@ -107,7 +107,8 @@ fn main() {
                     .map_err(|e| format!("адрес слушателя: {e}"))?;
                 tauri::Url::parse(&format!("http://{a}/"))
                     .map_err(|e| format!("url: {e}"))?
-            };
+                    budget: 0,
+    };
             eprintln!("[sint-desktop] сервер: {url}");
             eprintln!(
                 "[sint-desktop] workspace: {}",
