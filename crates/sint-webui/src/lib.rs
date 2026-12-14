@@ -413,6 +413,7 @@ mod tests {
             provider_spec: Some("mock://demo".into()),
             keystore: None,
             keys_file: None,
+            budget: 0,
         }
     }
 

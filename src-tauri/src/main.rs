@@ -84,6 +84,7 @@ fn build_ctx(o: &Opts) -> ServeCtx {
         provider_spec: provider_for_ctx(o),
         keystore: o.workspace.as_ref().map(|w| w.join(".sint").join("keys.env")),
         keys_file: None,
+        budget: 0,
     }
 }
 
