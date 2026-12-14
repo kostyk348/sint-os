@@ -84,6 +84,7 @@ fn build_ctx(o: &Opts) -> ServeCtx {
         provider_spec: provider_for_ctx(o),
         keystore: o.workspace.as_ref().map(|w| w.join(".sint").join("keys.env")),
         keys_file: None,
+        budget: 0,
     }
 }
 
@@ -107,8 +108,7 @@ fn main() {
                     .map_err(|e| format!("адрес слушателя: {e}"))?;
                 tauri::Url::parse(&format!("http://{a}/"))
                     .map_err(|e| format!("url: {e}"))?
-                    budget: 0,
-    };
+            };
             eprintln!("[sint-desktop] сервер: {url}");
             eprintln!(
                 "[sint-desktop] workspace: {}",
