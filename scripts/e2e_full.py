@@ -38,12 +38,12 @@ def wait_up(base, tries=60):
         time.sleep(0.5)
     return None
 
-def start(ws, addr, provider):
+def start(ws, addr, provider, extra=None):
     shutil.rmtree(ws, ignore_errors=True)
     os.makedirs(ws, exist_ok=True)
     env = dict(os.environ, HOME=ws)
     p = subprocess.Popen([BIN, 'serve', '--workspace', ws, '--addr', addr,
-                          '--no-open'] + (['--provider', provider] if provider else []),
+                          '--no-open'] + (['--provider', provider] if provider else []) + (extra or []),
                          env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          preexec_fn=os.setsid)
     return p
@@ -72,7 +72,7 @@ WSA = BASE + '/a'
 pa = start(WSA, '127.0.0.1:8938', 'mock://demo')
 ba = 'http://127.0.0.1:8938'
 sa = wait_up(ba)
-check('S1: serve поднялся, версия 1.10.0', sa is not None and '1.10.0' in sa, sa)
+check('S1: serve поднялся, версия 1.11.0', sa is not None and '1.11.0' in sa, sa)
 
 # ━━ сервер B: без провайдера (гейт чата) ━━
 WSB = BASE + '/b'
@@ -186,6 +186,22 @@ check('P6b: телеметрия в продолжении', len(caches2) >= 1, 
 sess = sorted(glob.glob(os.path.join(WSC, '.sint', 'sessions', '*.jsonl')))
 log = ''.join(open(x, encoding='utf-8').read() for x in sess)
 check('P7: prefix_hash и cache-итоги персистятся', '"prefix_hash":' in log and '"cache_read":' in log, '')
+
+# ━━ авто-компакция (v1.11.0): бюджет и порог ━━
+WSE = BASE + '/e'
+pe = start(WSE, '127.0.0.1:8947', 'mock://plan', extra=['--budget', '100'])
+ebase = 'http://127.0.0.1:8947'
+try:
+    check('P8-0: serve с бюджетом поднялся', wait_up(ebase) is not None, ebase)
+    ev = stream_chat(ebase, {'task': 'выполни план из трёх шагов'})
+    comps = [e for e in ev if e.get('t') == 'compact']
+    check('P8: авто-компакция сработала и ход завершился', len(comps) >= 1 and any(e.get('t') == 'assistant_final' for e in ev), str(comps)[:110])
+    check('P8b: компакция освободила контекст', bool(comps) and all(c.get('after', 0) < c.get('before', 0) for c in comps), str([(c.get('before'), c.get('after')) for c in comps])[:80])
+    check('P8c: осознанный баст — без cache_bust', not any(e.get('t') == 'cache_bust' for e in ev), '')
+    cache_ev = [e for e in ev if e.get('t') == 'cache']
+    check('P8d: счётчик used/бюджет в стриме', any(e.get('ctx_budget') == 100 and e.get('ctx_used', 0) > 0 for e in cache_ev), str(cache_ev[:1])[:110])
+finally:
+    os.killpg(os.getpgid(pe.pid), signal.SIGTERM)
 
 # ━━ skills/get (новое в 1.5.9) ━━
 st, b = req(ba, 'GET', '/api/v1/skills')

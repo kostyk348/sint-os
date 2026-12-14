@@ -952,3 +952,93 @@ fn tool_whitelist_change_busts_prefix_and_reports() {
         "смена тулов — баст с причиной"
     );
 }
+
+// ━━━━━━━━━━ авто-компакция контекста (ТЗ-2.0 §P3) ━━━━━━━━━━
+
+fn two_turn_script() -> Vec<MockTurn> {
+    vec![
+        MockTurn::calls_cached(
+            "Проверяю.",
+            call("bash", r#"{"command":"echo ok"}"#),
+            320,
+            0,
+        ),
+        MockTurn::calls_cached("Готово.", call("done", r#"{"summary":"ок"}"#), 320, 0),
+    ]
+}
+
+#[test]
+fn compact_threshold_matches_spec() {
+    assert!(
+        sint_agent::should_compact(75, 100, 75),
+        "порог 75% достигнут"
+    );
+    assert!(!sint_agent::should_compact(74, 100, 75));
+    assert!(
+        !sint_agent::should_compact(1_000, 0, 75),
+        "бюджет 0 — выключено"
+    );
+}
+
+#[test]
+fn auto_compact_fires_and_run_survives() {
+    let ws = tempfile::tempdir().unwrap();
+    let mut c = cfg(ws.path());
+    c.context_budget = 100; // usage mock-хода 320+48 — порог 75 сразу пробит
+    let agent = Agent::new(
+        c.clone(),
+        factory_of(two_turn_script()),
+        sint_agent::standard_registry(),
+        None,
+    )
+    .unwrap();
+    let sid = agent.session_id().to_string();
+    let mut agent = agent;
+    let mut ev = Vec::new();
+    let out = agent
+        .run("длинная задача с большим контекстом", &mut |e| ev.push(e))
+        .unwrap();
+    assert!(out.done, "ход завершён после компакции");
+    assert_eq!(events_of(&ev, "Compact"), 1, "компакция сработала раз");
+    assert_eq!(
+        events_of(&ev, "CacheBust"),
+        0,
+        "баст осознанный — без cache_bust"
+    );
+    let log = jsonl_of(ws.path());
+    assert!(log.contains("\"t\":\"compact\""), "событие в журнале");
+    assert!(log.contains("\"compact_count\":1"), "метрика в final");
+    // Сессия продолжается: префикс после компакции — новая база без баста.
+    let mut a2 = Agent::resume(
+        c,
+        factory_of(two_turn_script()),
+        sint_agent::standard_registry(),
+        None,
+        &sid,
+    )
+    .unwrap();
+    let mut ev2 = Vec::new();
+    a2.run("продолжение после компакции", &mut |e| ev2.push(e))
+        .unwrap();
+    assert_eq!(
+        events_of(&ev2, "CacheBust"),
+        0,
+        "resume после компакции без ложного баста"
+    );
+}
+
+#[test]
+fn no_compact_below_threshold() {
+    let ws = tempfile::tempdir().unwrap();
+    let c = cfg(ws.path()); // бюджет по умолчанию 100k — mock не доберётся
+    let mut agent = Agent::new(
+        c,
+        factory_of(two_turn_script()),
+        sint_agent::standard_registry(),
+        None,
+    )
+    .unwrap();
+    let mut ev = Vec::new();
+    agent.run("обычная задача", &mut |e| ev.push(e)).unwrap();
+    assert_eq!(events_of(&ev, "Compact"), 0, "ниже порога компакции нет");
+}

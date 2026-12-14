@@ -66,6 +66,12 @@ pub struct AgentConfig {
     /// Удержание prompt-кэша: «1h» (Anthropic ttl брейкпоинтов) или
     /// «24h» (OpenAI prompt_cache_retention). None — умолчания провайдера.
     pub cache_retention: Option<String>,
+    /// Токен-бюджет контекста сессии. При приближении к нему (см.
+    /// compact_pct) старые ходы сворачиваются в сводку автоматически.
+    /// 0 — авто-компакция выключена.
+    pub context_budget: u64,
+    /// Порог авто-компакции, % от context_budget (ТЗ-2.0 §P3: 75%).
+    pub compact_pct: u32,
     pub tool_timeout_s: u64,
     pub tool_max_output: usize,
     pub temperature: f64,
@@ -91,6 +97,8 @@ impl AgentConfig {
             subagent_max_turns: 8,
             depth: 0,
             cache_retention: None,
+            context_budget: 100_000,
+            compact_pct: 75,
             tool_timeout_s: 60,
             tool_max_output: 8000,
             temperature: 0.7,
@@ -165,8 +173,18 @@ pub enum AgentEvent {
     SubagentStart { prompt: String, budget: u32 },
     /// Субагент завершил или упёрся в бюджет.
     SubagentDone { done: bool, turns: u32, tokens: u64 },
-    /// Телеметрия prompt-кэша провайдера за ход (ТЗ-2.0 §P3).
-    Cache { read: u64, write: u64, input: u64 },
+    /// Телеметрия prompt-кэша провайдера за ход (ТЗ-2.0 §P3): read/write —
+    /// кэш, input — некэшируемый ввод, ctx_used/ctx_budget — оценка
+    /// контекста для счётчика used/бюджет в футере.
+    Cache {
+        read: u64,
+        write: u64,
+        input: u64,
+        ctx_used: u64,
+        ctx_budget: u64,
+    },
+    /// Авто-компакция сработала: before/after — оценка контекста в токенах.
+    Compact { before: u64, after: u64 },
     /// Префикс запроса изменился — кэш провайдера будет сброшен.
     CacheBust { reason: String },
     /// Запрошено подтверждение (approval-слой).
@@ -241,6 +259,10 @@ pub struct Session {
     pub cache_read: u64,
     /// Суммарно записано в prompt-кэш.
     pub cache_write: u64,
+    /// Сколько раз сработала авто-компакция (§P3).
+    pub compact_count: u32,
+    /// Сколько оценочных токенов освободила компакция (§P3).
+    pub compact_saved: u64,
     /// Хэш префикса последнего запроса (гвард целостности кэша §P3).
     pub prefix_hash: Option<u64>,
     pub messages: Vec<Message>,
@@ -272,6 +294,8 @@ pub struct Agent {
     sent_len: Option<usize>,
     /// Длина истории на старте текущего run() (до контекста и задачи).
     base_len: Option<usize>,
+    /// Реальный размер контекста по usage последнего ответа (§P3).
+    last_used: Option<u64>,
 }
 
 impl Agent {
@@ -292,6 +316,8 @@ impl Agent {
         let session = Session {
             cache_read: 0,
             cache_write: 0,
+            compact_count: 0,
+            compact_saved: 0,
             prefix_hash: None,
             id: id.clone(),
             created: now as u64,
@@ -326,6 +352,8 @@ impl Agent {
             tokens: 0,
             cache_read: 0,
             cache_write: 0,
+            compact_count: 0,
+            compact_saved: 0,
             prefix_hash: None,
             messages: Vec::new(),
         };
@@ -351,6 +379,8 @@ impl Agent {
                     session.tokens = v["tokens"].as_u64().unwrap_or(0);
                     session.cache_read = v["cache_read"].as_u64().unwrap_or(0);
                     session.cache_write = v["cache_write"].as_u64().unwrap_or(0);
+                    session.compact_count = v["compact_count"].as_u64().unwrap_or(0) as u32;
+                    session.compact_saved = v["compact_saved"].as_u64().unwrap_or(0);
                     session.prefix_hash = v["prefix_hash"].as_u64();
                 }
                 Some("context") => {
@@ -463,6 +493,7 @@ impl Agent {
             last_full_hash: None,
             sent_len: None,
             base_len: None,
+            last_used: None,
         };
         if fresh {
             agent.save_event(&serde_json::json!({
@@ -545,6 +576,45 @@ impl Agent {
             "to": to,
         }));
         true
+    }
+
+    /// Авто-компакция (ТЗ-2.0 §P3): если оценка контекста достигла порога
+    /// от бюджета — свернуть старые ходы в сводку и сбросить кэш-цепочку
+    /// (баст осознанный, о нём сообщает Compact, а не cache_bust).
+    /// Возвращает (before, after) в оценочных токенах, если сработала.
+    fn maybe_compact(&mut self) -> Result<Option<(u64, u64)>, AgentError> {
+        if self.cfg.context_budget == 0 {
+            return Ok(None);
+        }
+        let defs = self.registry.defs();
+        let used = self.last_used.unwrap_or_else(|| {
+            (ctx_bytes(&self.cfg.system, &defs, &self.session.messages) / 4).max(1) as u64
+        });
+        if !should_compact(used, self.cfg.context_budget, self.cfg.compact_pct) {
+            return Ok(None);
+        }
+        if self.session.messages.len() < 3 {
+            return Ok(None); // сводить нечего — бюджет мал относительно шага
+        }
+        let before = (ctx_bytes(&self.cfg.system, &defs, &self.session.messages) / 4).max(1) as u64;
+        self.compress()?;
+        let after = (ctx_bytes(&self.cfg.system, &defs, &self.session.messages) / 4).max(1) as u64;
+        self.session.compact_count += 1;
+        self.session.compact_saved += before.saturating_sub(after);
+        // Баст осознанный: цепочка префикса сбрасывается, cache_bust не сработает.
+        self.last_full_hash = None;
+        self.sent_len = None;
+        self.base_len = Some(self.session.messages.len());
+        self.session.prefix_hash = None;
+        self.last_used = Some(after);
+        self.save_event(&serde_json::json!({
+            "t": "compact",
+            "before": before,
+            "after": after,
+            "saved": before.saturating_sub(after),
+            "count": self.session.compact_count,
+        }));
+        Ok(Some((before, after)))
     }
 
     /// Сжать историю в сводку (LLM с отдельного экземпляра фабрики;
@@ -690,6 +760,9 @@ impl Agent {
             }
         }
 
+        if let Some((before, after)) = self.maybe_compact()? {
+            sink(AgentEvent::Compact { before, after });
+        }
         self.base_len = Some(self.session.messages.len());
         if !preface.is_empty() {
             self.session.messages.push(Message::user(preface));
@@ -727,6 +800,13 @@ impl Agent {
             {
                 cancelled = true;
                 break;
+            }
+            // Авто-компакция между ходами: реальный usage прошлого ответа
+            // против бюджета (старт run уже проверен, у turn 1 ничего нет).
+            if turn >= 1 {
+                if let Some((before, after)) = self.maybe_compact()? {
+                    sink(AgentEvent::Compact { before, after });
+                }
             }
             turn += 1;
             self.session.turns = turn;
@@ -799,11 +879,25 @@ impl Agent {
             self.session.tokens += usage.total();
             self.session.cache_read += usage.cache_read;
             self.session.cache_write += usage.cache_write;
+            self.last_used = Some(usage.input_tokens + usage.output_tokens);
+            let defs_now = match &allowed {
+                Some(list) => self
+                    .registry
+                    .defs()
+                    .into_iter()
+                    .filter(|d| list.contains(&d.name))
+                    .collect(),
+                None => self.registry.defs(),
+            };
+            let ctx_used =
+                (ctx_bytes(&system, &defs_now, &self.session.messages) / 4).max(1) as u64;
             if usage.cache_read > 0 || usage.cache_write > 0 {
                 sink(AgentEvent::Cache {
                     read: usage.cache_read,
                     write: usage.cache_write,
                     input: usage.input_tokens,
+                    ctx_used,
+                    ctx_budget: self.cfg.context_budget,
                 });
                 self.save_event(&serde_json::json!({
                     "t": "cache",
@@ -1014,6 +1108,8 @@ impl Agent {
             "tokens": self.session.tokens,
             "cache_read": self.session.cache_read,
             "cache_write": self.session.cache_write,
+            "compact_count": self.session.compact_count,
+            "compact_saved": self.session.compact_saved,
             "prefix_hash": self.session.prefix_hash,
         }));
 
@@ -1502,6 +1598,28 @@ impl Tool for TaskToolDef {
 }
 
 // ━━━━━━━━━━ сессии: список/чтение ━━━━━━━━━━
+
+/// Оценка контекста в токенах: system + определения тулов + история,
+/// «байты/4» (та же эвристика, что Usage::estimate). Провайдерская оценка
+/// точнее — real usage приходит с каждым ответом и перекрывает эту.
+fn ctx_bytes(system: &str, defs: &[sint_llm::ToolDef], msgs: &[Message]) -> usize {
+    let mut n = system.len();
+    for d in defs {
+        n += d.name.len() + d.description.len() + d.parameters.to_string().len();
+    }
+    for m in msgs {
+        n += m.content.len();
+        for tc in &m.tool_calls {
+            n += tc.id.len() + tc.name.len() + tc.arguments.len();
+        }
+    }
+    n
+}
+
+/// Порог авто-компакции: used достиг pct% от бюджета (§P3).
+pub fn should_compact(used: u64, budget: u64, pct: u32) -> bool {
+    budget > 0 && used.saturating_mul(100) >= budget.saturating_mul(u64::from(pct))
+}
 
 /// Хэш канонического префикса запроса: system + инструменты + сообщения.
 /// Детерминирован (DefaultHasher): одно и то же содержимое — один хэш.

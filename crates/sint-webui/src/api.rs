@@ -42,6 +42,8 @@ pub struct ServeCtx {
     pub keystore: Option<PathBuf>,
     /// Файл API-ключей с планами (None — без авторизации).
     pub keys_file: Option<PathBuf>,
+    /// Токен-бюджет контекста для чата (0 — умолчание агента 100k).
+    pub budget: u64,
 }
 
 // ━━━━━━━━━━ API-ключи и тарифы ━━━━━━━━━━
@@ -797,6 +799,9 @@ pub fn handle<W: std::io::Write>(
                     Err(e) => return Some(err(400, &e)),
                 };
             let mut cfg = AgentConfig::new(ws);
+            if ctx.budget > 0 {
+                cfg.context_budget = ctx.budget;
+            }
             if let Some(b) = &bot {
                 if !b.system.trim().is_empty() {
                     cfg.system = b.system.clone();
@@ -878,13 +883,16 @@ pub fn handle<W: std::io::Write>(
                     AgentEvent::SubagentDone { done, turns, tokens } => {
                         json!({"t": "subagent_done", "done": done, "turns": turns, "tokens": tokens})
                     }
-                    AgentEvent::Cache { read, write, input } => {
+                    AgentEvent::Cache { read, write, input, ctx_used, ctx_budget } => {
                         let denom = read + write + input;
                         let share = if denom > 0 { read * 100 / denom } else { 0 };
-                        json!({"t": "cache", "read": read, "write": write, "input": input, "share": share})
+                        json!({"t": "cache", "read": read, "write": write, "input": input, "share": share, "ctx_used": ctx_used, "ctx_budget": ctx_budget})
                     }
                     AgentEvent::CacheBust { reason } => {
                         json!({"t": "cache_bust", "reason": reason})
+                    }
+                    AgentEvent::Compact { before, after } => {
+                        json!({"t": "compact", "before": before, "after": after, "saved": (*before).saturating_sub(*after)})
                     }
                     AgentEvent::ApprovalRequested { name, arguments } => {
                         json!({"t": "approval", "name": name, "arguments": arguments})
